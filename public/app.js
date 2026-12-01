@@ -57,8 +57,158 @@ function el(tag, attrs = {}, ...children) {
   return node;
 }
 
+/** Enter/Leertaste auf klickbaren Zeilen und Karten. */
+function keyActivate(fn) {
+  return (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      fn();
+    }
+  };
+}
+
+let fieldSeq = 0;
+
+/** Label + Eingabe, per for/id verknüpft (Screenreader-freundlich). */
+function field(labelText, control) {
+  const id = control.id || "field-" + (++fieldSeq);
+  control.id = id;
+  return el(
+    "div",
+    { class: "field" },
+    el("label", { for: id }, labelText),
+    control,
+  );
+}
+
 function initials(name) {
   return (name || "?").split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+}
+
+/* Pixel-Icons im Minecraft-Stil (8x8-Raster, eine Zelle = ein Pixel). */
+const PIXEL_ICONS = {
+  dashboard: [
+    "###..###",
+    "###..###",
+    "###..###",
+    "........",
+    "###..###",
+    "###..###",
+    "###..###",
+    "........",
+  ],
+  board: [
+    ".##..##.",
+    ".##..##.",
+    ".##..##.",
+    ".##.....",
+    ".##.....",
+    ".##..##.",
+    ".##..##.",
+    "........",
+  ],
+  todos: [
+    "........",
+    ".......#",
+    "......##",
+    ".....##.",
+    "#...##..",
+    "##.##...",
+    ".#####..",
+    "..###...",
+  ],
+  teams: [
+    "########",
+    "#.#.#.#.",
+    "########",
+    "#......#",
+    "#......#",
+    "#......#",
+    "#......#",
+    "#......#",
+  ],
+  meetings: [
+    "..####..",
+    ".#....#.",
+    "#..##..#",
+    "#..##..#",
+    "#..###.#",
+    "#......#",
+    ".#....#.",
+    "..####..",
+  ],
+  members: [
+    "...##...",
+    "..####..",
+    "..####..",
+    "...##...",
+    "..####..",
+    ".######.",
+    "########",
+    "########",
+  ],
+  update: [
+    "...##...",
+    "..####..",
+    ".######.",
+    "########",
+    "...##...",
+    "...##...",
+    "...##...",
+    "...##...",
+  ],
+  inbox: [
+    "........",
+    "#......#",
+    "#......#",
+    "#......#",
+    "#......#",
+    "########",
+    ".######.",
+    "........",
+  ],
+  note: [
+    "#######.",
+    "#.....#.",
+    "#.###.#.",
+    "#.....#.",
+    "#.###.#.",
+    "#.....#.",
+    "#######.",
+    "........",
+  ],
+  target: [
+    "...##...",
+    "..#..#..",
+    ".#....#.",
+    "#..##..#",
+    "#..##..#",
+    ".#....#.",
+    "..#..#..",
+    "...##...",
+  ],
+};
+
+function pixelIcon(name) {
+  const rows = PIXEL_ICONS[name] || PIXEL_ICONS.dashboard;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 " + rows[0].length + " " + rows.length);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  svg.classList.add("pixel-icon");
+  rows.forEach((row, y) => {
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] !== "#") continue;
+      const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", String(x));
+      rect.setAttribute("y", String(y));
+      rect.setAttribute("width", "1");
+      rect.setAttribute("height", "1");
+      rect.setAttribute("fill", "currentColor");
+      svg.append(rect);
+    }
+  });
+  return svg;
 }
 
 function when(iso) {
@@ -113,62 +263,101 @@ function priorityPill(p) {
 
 /* ---------------- Login ---------------- */
 
+function loginPoint(icon, text) {
+  return el(
+    "li",
+    { class: "login-point" },
+    el("span", { class: "lp-icon" }, pixelIcon(icon)),
+    text,
+  );
+}
+
 function renderLogin() {
+  const usernameInput = el("input", { name: "username", autocomplete: "username", required: "required", autofocus: "autofocus" });
+  const passwordInput = el("input", { name: "password", type: "password", autocomplete: "current-password", required: "required" });
   app.replaceChildren(
     el(
       "div",
       { class: "login-wrap" },
       el(
-        "form",
-        {
-          class: "login-card",
-          onsubmit: async (ev) => {
-            ev.preventDefault();
-            const form = ev.currentTarget;
-            const button = form.querySelector("button");
-            button.disabled = true;
-            try {
-              const member = await api("/login", {
-                method: "POST",
-                body: {
-                  username: form.username.value,
-                  password: form.password.value,
-                },
-              });
-              state.me = member;
-              await loadBoot();
-              state.view = "dashboard";
-              await refreshTasks();
-              render();
-            } catch (err) {
-              toast(err.message, true);
-              button.disabled = false;
-            }
-          },
-        },
+        "div",
+        { class: "login-shell" },
         el(
-          "div",
-          { class: "brand" },
-          el("div", { class: "brand-mark" }, "T"),
+          "section",
+          { class: "login-hero" },
+          el("div", { class: "eyebrow" }, el("span", { class: "live-dot" }), "SELF-HOSTED · TEAM PANEL"),
           el(
-            "div",
-            {},
-            el("div", { class: "brand-name" }, "TeamPanel"),
-            el("div", { class: "brand-sub" }, "Team-Organisation & Aufgaben"),
+            "h1",
+            { class: "login-title" },
+            "Dein Team. ",
+            el("span", { class: "accent" }, "Alles im Blick."),
+          ),
+          el(
+            "p",
+            { class: "login-lead" },
+            "Aufgaben, Gruppen und Besprechungen – ein Login für alles, was euer Team bewegt.",
+          ),
+          el(
+            "ul",
+            { class: "login-points" },
+            loginPoint("todos", "Eigene To-dos und Owner-Warteliste"),
+            loginPoint("board", "Kanban-Board mit Drag & Drop"),
+            loginPoint("update", "Update-Check direkt im Panel"),
           ),
         ),
-        el("div", { class: "field" }, el("label", {}, "Benutzername"), el("input", { name: "username", autocomplete: "username", required: "required", autofocus: "autofocus" })),
-        el("div", { class: "field" }, el("label", {}, "Passwort"), el("input", { name: "password", type: "password", autocomplete: "current-password", required: "required" })),
-        el("button", { class: "primary", style: "width:100%;margin-top:6px", type: "submit" }, "Anmelden"),
         el(
-          "div",
-          { class: "hero-hint" },
-          "Nur für Team-Mitglieder. Demo-Zugänge: ",
-          el("b", {}, "owner / changeme123"),
-          ", ",
-          el("b", {}, "support / support123"),
-          ", ",
-          el("b", {}, "dev / dev12345"),
+          "form",
+          {
+            class: "login-card",
+            onsubmit: async (ev) => {
+              ev.preventDefault();
+              const form = ev.currentTarget;
+              const button = form.querySelector("button");
+              button.disabled = true;
+              try {
+                const member = await api("/login", {
+                  method: "POST",
+                  body: {
+                    username: form.username.value,
+                    password: form.password.value,
+                  },
+                });
+                state.me = member;
+                await loadBoot();
+                state.view = "dashboard";
+                await refreshTasks();
+                render();
+              } catch (err) {
+                toast(err.message, true);
+                button.disabled = false;
+              }
+            },
+          },
+          el(
+            "div",
+            { class: "brand" },
+            el("div", { class: "brand-mark", "aria-hidden": "true" }),
+            el(
+              "div",
+              {},
+              el("div", { class: "brand-name" }, "TeamPanel"),
+              el("div", { class: "brand-sub" }, "Team-Organisation & Aufgaben"),
+            ),
+          ),
+          el("p", { class: "login-sub" }, "Melde dich an, um Aufgaben, Gruppen und Besprechungen zu verwalten."),
+          field("Benutzername", usernameInput),
+          field("Passwort", passwordInput),
+          el("button", { class: "primary", type: "submit" }, "Anmelden"),
+          el(
+            "div",
+            { class: "hero-hint" },
+            "Nur für Team-Mitglieder. Demo-Zugänge: ",
+            el("b", {}, "owner / changeme123"),
+            ", ",
+            el("b", {}, "support / support123"),
+            ", ",
+            el("b", {}, "dev / dev12345"),
+          ),
         ),
       ),
     ),
@@ -287,13 +476,13 @@ function toastNode() {
 }
 
 const NAV = [
-  { id: "dashboard", icon: "▦", label: "Übersicht" },
-  { id: "board", icon: "▤", label: "Board" },
-  { id: "todos", icon: "✓", label: "Aufgaben" },
-  { id: "teams", icon: "◉", label: "Teamprofile" },
-  { id: "meetings", icon: "◷", label: "Besprechungen" },
-  { id: "members", icon: "☺", label: "Mitglieder" },
-  { id: "update", icon: "↻", label: "Update", ownerOnly: true },
+  { id: "dashboard", icon: "dashboard", label: "Übersicht" },
+  { id: "board", icon: "board", label: "Board" },
+  { id: "todos", icon: "todos", label: "Aufgaben" },
+  { id: "teams", icon: "teams", label: "Teamprofile" },
+  { id: "meetings", icon: "meetings", label: "Besprechungen" },
+  { id: "members", icon: "members", label: "Mitglieder" },
+  { id: "update", icon: "update", label: "Update", ownerOnly: true },
 ];
 
 function sidebar() {
@@ -305,7 +494,7 @@ function sidebar() {
     el(
       "div",
       { class: "brand" },
-      el("div", { class: "brand-mark" }, "T"),
+      el("div", { class: "brand-mark", "aria-hidden": "true" }),
       el(
         "div",
         {},
@@ -329,11 +518,11 @@ function sidebar() {
             if (item.id === "update") { await loadUpdate(); render(); }
           },
         },
-        el("span", { class: "icon" }, item.icon),
+        el("span", { class: "icon" }, pixelIcon(item.icon)),
         el("span", {}, item.label),
         item.id === "todos" && badge > 0 ? el("span", { class: "badge" }, badge) : null,
         item.id === "update" && boot?.update?.available
-          ? el("span", { class: "badge", style: "background:var(--warn)" }, "1")
+          ? el("span", { class: "badge badge-warn" }, "1")
           : null,
       ),
     ),
@@ -369,12 +558,28 @@ function sidebar() {
   );
 }
 
+const VIEW_EYEBROW = {
+  dashboard: "TEAMPANEL · ÜBERSICHT",
+  board: "TEAMPANEL · BOARD",
+  todos: "TEAMPANEL · AUFGABEN",
+  teams: "TEAMPANEL · GRUPPEN",
+  meetings: "TEAMPANEL · BESPRECHUNGEN",
+  members: "TEAMPANEL · MITGLIEDER",
+  update: "TEAMPANEL · SYSTEM",
+};
+
 function topbar(title, actions = []) {
   return el(
     "div",
     { class: "topbar" },
-    el("h1", {}, title),
+    el(
+      "div",
+      { class: "topbar-title" },
+      el("span", { class: "eyebrow" }, VIEW_EYEBROW[state.view] || "TEAMPANEL"),
+      el("h1", {}, title),
+    ),
     el("div", { class: "spacer" }),
+    el("span", { class: "live-chip", title: "Panel erreichbar" }, el("span", { class: "live-dot" }), "ONLINE"),
     ...actions,
   );
 }
@@ -430,6 +635,13 @@ function dashboardView() {
     ? (state.tasks || []).filter((t) => t.status === "waiting").slice(0, 6)
     : [];
   const teams = boot.teams || [];
+  const allTasks = state.tasks || [];
+  const totalTasks = allTasks.length;
+  const doneTasks = allTasks.filter((t) => t.status === "done").length;
+  const openTasks = allTasks.filter((t) => t.status !== "done" && t.status !== "rejected").length;
+  const percent = totalTasks ? Math.round((doneTasks / totalTasks) * 100) : 0;
+  const level = 1 + Math.floor(doneTasks / 5);
+  const firstName = (boot.member?.display_name || "").split(/\s+/)[0];
 
   return el(
     "div",
@@ -437,7 +649,7 @@ function dashboardView() {
     state.boot?.update?.available
       ? el(
           "div",
-          { class: "card", style: "border-color:#92400e;background:rgba(245,158,11,.09)" },
+          { class: "card notice warn" },
           el(
             "div",
             { class: "spread" },
@@ -460,12 +672,52 @@ function dashboardView() {
         )
       : null,
     el(
-      "div",
-      { class: "grid cols-4" },
-      statCard(c.assigned || 0, "Dir zugewiesen"),
-      statCard(c.waiting || 0, "In der Owner-Warteliste"),
-      statCard(c.mine || 0, "Deine eigenen ToDos"),
-      statCard(c.done || 0, "Erledigt"),
+      "section",
+      { class: "hero" },
+      el(
+        "div",
+        { class: "hero-main" },
+        el("div", { class: "eyebrow" }, el("span", { class: "live-dot" }), "TEAM ONLINE"),
+        el(
+          "h2",
+          { class: "hero-title" },
+          "Willkommen zurück,",
+          el("span", { class: "accent" }, firstName || "Team"),
+        ),
+        el(
+          "p",
+          { class: "hero-sub" },
+          openTasks + " offene Aufgabe" + (openTasks === 1 ? "" : "n") + " im Panel" +
+            (c.waiting ? " · " + c.waiting + " warten auf eine Entscheidung" : "") +
+            ". Alles Wichtige für " + (boot.panel_name || "dein Team") + " auf einen Blick.",
+        ),
+        el(
+          "div",
+          { class: "level", title: "Team-Fortschritt: " + percent + " % der Aufgaben abgeschlossen" },
+          el("span", { class: "level-badge" }, "TEAM LVL " + level),
+          el(
+            "div",
+            {
+              class: "level-bar",
+              role: "progressbar",
+              "aria-label": "Abgeschlossene Aufgaben",
+              "aria-valuemin": "0",
+              "aria-valuemax": "100",
+              "aria-valuenow": String(percent),
+            },
+            el("div", { class: "level-fill", style: "width:" + percent + "%" }),
+          ),
+          el("span", { class: "level-text" }, doneTasks + "/" + totalTasks),
+        ),
+      ),
+      el(
+        "div",
+        { class: "hero-stats" },
+        heroStat("Zugewiesen", c.assigned || 0, "target"),
+        heroStat("Warteliste", c.waiting || 0, "inbox"),
+        heroStat("Eigene ToDos", c.mine || 0, "note"),
+        heroStat("Erledigt", c.done || 0, "todos"),
+      ),
     ),
     el(
       "div",
@@ -512,8 +764,13 @@ function dashboardView() {
   );
 }
 
-function statCard(value, label) {
-  return el("div", { class: "card" }, el("div", { class: "stat-value" }, value), el("div", { class: "stat-label" }, label));
+function heroStat(label, value, icon) {
+  return el(
+    "div",
+    { class: "hero-stat" },
+    el("div", { class: "hstat-head" }, pixelIcon(icon), el("span", {}, label)),
+    el("div", { class: "hstat-value" }, String(value)),
+  );
 }
 
 /* ---------------- Board ---------------- */
@@ -578,7 +835,7 @@ function boardView() {
 function boardColumn(col, tasks) {
   const node = el(
     "div",
-    { class: "bcol" },
+    { class: "bcol bcol-" + col.id },
     el(
       "div",
       { class: "bcol-head" },
@@ -632,7 +889,15 @@ async function changeStatus(task, status, doneMessage) {
 function boardCard(task) {
   const card = el(
     "div",
-    { class: "bcard", draggable: "true", onclick: () => openTask(task.id) },
+    {
+      class: "bcard",
+      draggable: "true",
+      "data-id": task.id,
+      role: "button",
+      tabindex: "0",
+      onclick: () => openTask(task.id),
+      onkeydown: keyActivate(() => openTask(task.id)),
+    },
     el("div", { class: "bcard-title" }, task.title),
     el(
       "div",
@@ -725,7 +990,8 @@ function todosView() {
   const search = el("input", {
     placeholder: "Suchen (Titel, Beschreibung, Melder)…",
     value: state.search,
-    style: "max-width:320px",
+    class: "todos-search",
+    "aria-label": "Aufgaben durchsuchen",
     oninput: (ev) => {
       state.search = ev.target.value;
     },
@@ -741,7 +1007,7 @@ function todosView() {
     { class: "stack", style: "gap:16px" },
     el(
       "div",
-      { class: "spread" },
+      { class: "spread todos-head" },
       el("div", { class: "tabs", style: "margin:0" },
         ...filters.map(([id, label]) =>
           el(
@@ -756,7 +1022,7 @@ function todosView() {
             },
             label,
             id === "assigned" && counts.assigned ? el("span", { class: "badge", style: "margin-left:6px" }, counts.assigned) : null,
-            id === "waiting" && counts.waiting ? el("span", { class: "badge", style: "margin-left:6px;background:#b45309" }, counts.waiting) : null,
+                          id === "waiting" && counts.waiting ? el("span", { class: "badge badge-warn", style: "margin-left:6px" }, counts.waiting) : null,
           ),
         ),
       ),
@@ -795,7 +1061,7 @@ function todosView() {
 function taskRow(task) {
   return el(
     "div",
-    { class: "row", onclick: () => openTask(task.id) },
+    { class: "row", role: "button", tabindex: "0", onclick: () => openTask(task.id), onkeydown: keyActivate(() => openTask(task.id)) },
     el(
       "div",
       { class: "grow" },
@@ -831,8 +1097,8 @@ function modalBox(title, bodyNodes, footNodes) {
     el(
       "div",
       { class: "modal" },
-      el("div", { class: "modal-head" }, el("h2", { style: "margin:0;font-size:15px;flex:1" }, title),
-        el("button", { class: "ghost small", onclick: closeModal }, "✕")),
+      el("div", { class: "modal-head" }, el("h2", {}, title),
+        el("button", { class: "ghost small", onclick: closeModal, title: "Schließen" }, "✕")),
       el("div", { class: "modal-body" }, ...bodyNodes),
       footNodes ? el("div", { class: "modal-foot" }, ...footNodes) : null,
     ),
@@ -888,7 +1154,7 @@ function taskModal(data) {
   if (isOwner) {
     const assignTo = el(
       "select",
-      {},
+      { "aria-label": "Ziel auswählen" },
       el("option", { value: "" }, "— Ziel auswählen —"),
       el("optgroup", { label: "Person" }, ...members.map((m) =>
         el("option", { value: "m:" + m.id, selected: task.assignee_id === m.id }, m.display_name))),
@@ -899,7 +1165,7 @@ function taskModal(data) {
     body.push(
       el(
         "div",
-        { class: "card", style: "margin-top:16px;background:var(--bg-soft)" },
+        { class: "card inset", style: "margin-top:16px" },
         el("h3", {}, "Weiterleiten (Owner)"),
         el("div", { class: "inline" },
           el("div", { style: "flex:1;min-width:200px" }, assignTo),
@@ -928,7 +1194,7 @@ function taskModal(data) {
   }
 
   // Kommentar + Arbeitsschritte
-  const commentBox = el("textarea", { placeholder: "Kommentar schreiben…" });
+  const commentBox = el("textarea", { placeholder: "Kommentar schreiben…", "aria-label": "Kommentar" });
 
   const foot = [];
   // Eine wartende Aufgabe gehoert dem Owner – bis dahin gibt es hier nichts zu tun.
@@ -946,7 +1212,7 @@ function taskModal(data) {
   }
 
   body.push(
-    el("div", { class: "card", style: "margin-top:16px;background:var(--bg-soft)" },
+    el("div", { class: "card inset", style: "margin-top:16px" },
       el("h3", {}, "Verlauf"),
       data.events.length
         ? el("div", { class: "timeline" }, ...data.events.map((e) =>
@@ -961,7 +1227,7 @@ function taskModal(data) {
   );
 
   body.push(
-    el("div", { class: "card", style: "margin-top:16px;background:var(--bg-soft)" },
+    el("div", { class: "card inset", style: "margin-top:16px" },
       el("h3", {}, "Kommentare"),
       data.comments.length
         ? el("div", { class: "stack" }, ...data.comments.map((c) =>
@@ -1044,17 +1310,17 @@ function openCreateTask(preset = {}) {
   state.modal = () => modalBox(
     "Neue Aufgabe",
     [
-      el("div", { class: "field" }, el("label", {}, "Titel"), title),
-      el("div", { class: "field" }, el("label", {}, "Beschreibung"), description),
+      field("Titel", title),
+      field("Beschreibung", description),
       el("div", { class: "grid cols-2", style: "gap:12px" },
-        el("div", { class: "field" }, el("label", {}, "Wohin?"), target),
-        el("div", { class: "field" }, el("label", {}, "Kategorie"), category),
+        field("Wohin?", target),
+        field("Kategorie", category),
       ),
       el("div", { class: "grid cols-2", style: "gap:12px" },
-        el("div", { class: "field" }, el("label", {}, "Priorität"), priority),
-        el("div", { class: "field" }, el("label", {}, "Gemeldet von"), reporter),
+        field("Priorität", priority),
+        field("Gemeldet von", reporter),
       ),
-      el("div", { class: "field" }, el("label", {}, "Ticket-Referenz"), ticket),
+      field("Ticket-Referenz", ticket),
       el("div", { class: "muted small" },
         "Ablauf: Meldung aufnehmen → an Owner-Warteliste → Owner leitet an Person oder Gruppe weiter, die es in ihrer ToDo-Liste sieht."),
     ],
@@ -1145,8 +1411,8 @@ function teamsView() {
         const desc = el("input", { placeholder: "Kurzbeschreibung" });
         return el("div", { class: "card" },
           el("h2", {}, "Neue Gruppe anlegen"),
-          el("div", { class: "field" }, el("label", {}, "Name"), name),
-          el("div", { class: "field" }, el("label", {}, "Beschreibung"), desc),
+          field("Name", name),
+          field("Beschreibung", desc),
           el("button", {
             class: "primary",
             onclick: async () => {
@@ -1206,7 +1472,7 @@ function membersView() {
     el("div", { class: "card" },
       el("h2", {}, "Mitglieder (" + data.members.length + ")"),
       el("div", { class: "list" }, ...data.members.map((m) =>
-        el("div", { class: "row", onclick: () => openMemberProfile(m.id) },
+        el("div", { class: "row", role: "button", tabindex: "0", onclick: () => openMemberProfile(m.id), onkeydown: keyActivate(() => openMemberProfile(m.id)) },
           el("div", { class: "avatar" }, initials(m.display_name)),
           el("div", { class: "grow" },
             el("div", { class: "title" }, m.display_name),
@@ -1242,7 +1508,7 @@ function meetingsView() {
       el("h2", {}, "Kommende & vergangene Besprechungen"),
       meetings.length
         ? el("div", { class: "list" }, ...meetings.map((m) =>
-            el("div", { class: "row", onclick: () => openMeeting(m.id) },
+            el("div", { class: "row", role: "button", tabindex: "0", onclick: () => openMeeting(m.id), onkeydown: keyActivate(() => openMeeting(m.id)) },
               el("div", { class: "grow" },
                 el("div", { class: "title" }, m.title),
                 el("div", { class: "meta" },
@@ -1272,7 +1538,7 @@ async function openMeeting(id) {
   try {
     const data = await api("/meetings/" + id);
     const m = data.meeting;
-    const notes = el("textarea", { style: "min-height:140px", placeholder: "Protokoll, Beschlüsse, offene Punkte…" });
+    const notes = el("textarea", { style: "min-height:140px", placeholder: "Protokoll, Beschlüsse, offene Punkte…", "aria-label": "Protokoll" });
     notes.value = m.notes || "";
     const isOwner = state.boot.is_owner;
 
@@ -1287,7 +1553,7 @@ async function openMeeting(id) {
             el("div", { class: "avatar" }, initials(a.display_name)),
             el("div", { class: "grow" }, el("div", { class: "title" }, a.display_name)),
             (() => {
-              const sel = el("select", { style: "width:auto" },
+              const sel = el("select", { style: "width:auto", "aria-label": "Anwesenheit von " + a.display_name },
                 ...["offen", "anwesend", "abgemeldet", "entschuldigt"].map((s) =>
                   el("option", { value: s, selected: a.status === s }, s)));
               sel.disabled = !(isOwner || a.member_id === state.boot.member.id);
@@ -1339,10 +1605,10 @@ function openCreateMeeting() {
   state.modal = () => modalBox(
     "Neue Besprechung",
     [
-      el("div", { class: "field" }, el("label", {}, "Titel"), title),
-      el("div", { class: "field" }, el("label", {}, "Termin"), starts),
-      el("div", { class: "field" }, el("label", {}, "Teilnehmer"), attendees),
-      el("div", { class: "field" }, el("label", {}, "Agenda / Notizen"), notes),
+      field("Titel", title),
+      field("Termin", starts),
+      el("div", { class: "field" }, el("div", { class: "field-label" }, "Teilnehmer"), attendees),
+      field("Agenda / Notizen", notes),
     ],
     [
       el("button", { class: "ghost", onclick: closeModal }, "Abbrechen"),
@@ -1449,7 +1715,7 @@ function updatesView() {
     available
       ? el(
           "div",
-          { class: "card", style: "border-color:#166534;background:rgba(34,197,94,.10)" },
+          { class: "card notice ok" },
           el("h2", { style: "margin:0 0 6px" }, "Update verfügbar"),
           el("div", { class: "muted small" },
             "Installiert: v" + current + " · Verfügbar: v" + (targetVersion || "?") +
@@ -1479,7 +1745,7 @@ function updatesView() {
       el(
         "div",
         { class: "card" },
-        el("div", { class: "stat-value", style: "font-size:15px;font-weight:600;word-break:break-all" }, repo || "nicht gesetzt"),
+        el("div", { class: "stat-value", style: "font-family:var(--font-sans);font-size:14px;font-weight:600;word-break:break-all" }, repo || "nicht gesetzt"),
         el("div", { class: "stat-label" }, repoSource === "git" ? "Repository (aus Git-Remote)" : "Repository (GITHUB_REPO)"),
       ),
     ),
@@ -1506,7 +1772,7 @@ function updatesView() {
             )
           : null,
       ),
-      u.error ? el("div", { class: "muted small", style: "margin-top:12px;color:#fca5a5" }, u.error) : null,
+      u.error ? el("div", { class: "muted small", style: "margin-top:12px;color:var(--danger)" }, u.error) : null,
       available && !canInstall
         ? el("div", { class: "muted small", style: "margin-top:12px" },
             "Dieses Update lässt sich nicht automatisch einspielen, weil kein Git-Checkout mit Upstream erkannt wurde. Bitte manuell aktualisieren: git pull && bun install, danach neu starten.")
@@ -1525,11 +1791,7 @@ function updatesView() {
               ? el("a", { href: latest.url, target: "_blank", rel: "noreferrer", style: "margin-left:8px" }, "Release ansehen ↗")
               : null,
           ),
-          el(
-            "pre",
-            { style: "white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.6;margin:0;background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;padding:14px;max-height:320px;overflow:auto" },
-            latest.notes || "Kein Changelog hinterlegt.",
-          ),
+          el("pre", { class: "changelog" }, latest.notes || "Kein Changelog hinterlegt."),
         )
       : null,
     latest && targetVersion && latest.version !== targetVersion
@@ -1558,7 +1820,7 @@ function updatesView() {
     !repo
       ? el(
           "div",
-          { class: "card", style: "border-color:#92400e" },
+          { class: "card notice warn" },
           el("h2", {}, "Repository einrichten"),
           el("div", { class: "stack small muted" },
             el("div", {}, "Setze im Egg die Variable ", el("b", {}, "GITHUB_REPO=dein-name/team-panel"), "."),

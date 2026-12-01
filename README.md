@@ -188,6 +188,13 @@ Zuweisungsdialog. „+ Neue Aufgabe" legt eine Aufgabe direkt in der jeweiligen 
 - Jede Änderung wird im Verlauf der Aufgabe protokolliert.
 - Owner = Leitung der Gruppe „Owner". Teamleitung einer anderen Gruppe gibt keine Owner-Rechte.
 
+## Design
+
+Das Panel nutzt einen dunklen, an Minecraft-Serverlisten angelehnten Look: Pixel-Terrain,
+Grasblock-Logo, Monocraft für Zahlen und Akzente, Bricolage Grotesque/Geist für Text. Alle
+Schriften liegen lokal unter `public/fonts/` (SIL OFL 1.1, Lizenztexte daneben) – das Panel
+lädt keine Fonts von externen CDNs.
+
 ## Projektstruktur
 
 ```
