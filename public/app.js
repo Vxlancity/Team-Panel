@@ -1,0 +1,1602 @@
+const app = document.getElementById("app");
+
+const state = {
+  me: null,
+  boot: null,
+  view: "dashboard",
+  tasks: [],
+  filter: "assigned",
+  search: "",
+  toast: null,
+  modal: null,
+  teamsData: [],
+  membersData: [],
+  meetingsData: [],
+  update: null,
+  updateLog: [],
+};
+
+/* ---------------- Helpers ---------------- */
+
+async function api(path, options = {}) {
+  const res = await fetch("/api" + path, {
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    ...options,
+    body: options.body ? JSON.stringify(options.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401 && state.me) {
+      state.me = null;
+      renderLogin();
+    }
+    // Server-Fehler tragen ihre Erklärung in `message` (Update) oder `error`.
+    const error = new Error(data.message || data.error || "Anfrage fehlgeschlagen (" + res.status + ")");
+    error.data = data;
+    throw error;
+  }
+  return data;
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k === "class") node.className = v;
+    else if (k === "html") node.innerHTML = v;
+    else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+    else if (k === "value") node.value = v;
+    else if (k === "checked") node.checked = !!v;
+    else node.setAttribute(k, v);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function initials(name) {
+  return (name || "?").split(/\s+/).map((p) => p[0]).slice(0, 2).join("").toUpperCase();
+}
+
+function when(iso) {
+  if (!iso) return "";
+  const d = new Date(iso.replace(" ", "T") + (iso.includes("Z") ? "" : "Z"));
+  if (Number.isNaN(d.getTime())) return iso;
+  const diff = (Date.now() - d.getTime()) / 1000;
+  if (diff < 60) return "gerade eben";
+  if (diff < 3600) return Math.floor(diff / 60) + " Min.";
+  if (diff < 86400) return Math.floor(diff / 3600) + " Std.";
+  if (diff < 604800) return Math.floor(diff / 86400) + " Tagen";
+  return d.toLocaleDateString("de-DE");
+}
+
+function toast(message, isError = false) {
+  state.toast = { message, isError };
+  render();
+  setTimeout(() => {
+    state.toast = null;
+    render();
+  }, 3200);
+}
+
+const STATUS_LABEL = {
+  private: "Eigene",
+  waiting: "Warteliste",
+  assigned: "Zugewiesen",
+  in_progress: "In Arbeit",
+  done: "Erledigt",
+  rejected: "Abgelehnt",
+};
+
+const EVENT_LABEL = {
+  erstellt: "hat die Aufgabe erstellt",
+  in_warteliste: "in die Warteliste gelegt",
+  weitergeleitet: "weitergeleitet",
+  zugewiesen: "zugewiesen",
+  zurueck_in_warteliste: "zurück in die Warteliste",
+  status: "Status geändert",
+  kommentar: "kommentiert",
+  bearbeitet: "bearbeitet",
+};
+
+function statusPill(status) {
+  return el("span", { class: "pill " + status }, STATUS_LABEL[status] || status);
+}
+
+function priorityPill(p) {
+  if (p === "normal" || p === "niedrig") return null;
+  return el("span", { class: "pill " + p }, p);
+}
+
+/* ---------------- Login ---------------- */
+
+function renderLogin() {
+  app.replaceChildren(
+    el(
+      "div",
+      { class: "login-wrap" },
+      el(
+        "form",
+        {
+          class: "login-card",
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            const form = ev.currentTarget;
+            const button = form.querySelector("button");
+            button.disabled = true;
+            try {
+              const member = await api("/login", {
+                method: "POST",
+                body: {
+                  username: form.username.value,
+                  password: form.password.value,
+                },
+              });
+              state.me = member;
+              await loadBoot();
+              state.view = "dashboard";
+              await refreshTasks();
+              render();
+            } catch (err) {
+              toast(err.message, true);
+              button.disabled = false;
+            }
+          },
+        },
+        el(
+          "div",
+          { class: "brand" },
+          el("div", { class: "brand-mark" }, "T"),
+          el(
+            "div",
+            {},
+            el("div", { class: "brand-name" }, "TeamPanel"),
+            el("div", { class: "brand-sub" }, "Team-Organisation & Aufgaben"),
+          ),
+        ),
+        el("div", { class: "field" }, el("label", {}, "Benutzername"), el("input", { name: "username", autocomplete: "username", required: "required", autofocus: "autofocus" })),
+        el("div", { class: "field" }, el("label", {}, "Passwort"), el("input", { name: "password", type: "password", autocomplete: "current-password", required: "required" })),
+        el("button", { class: "primary", style: "width:100%;margin-top:6px", type: "submit" }, "Anmelden"),
+        el(
+          "div",
+          { class: "hero-hint" },
+          "Nur für Team-Mitglieder. Demo-Zugänge: ",
+          el("b", {}, "owner / changeme123"),
+          ", ",
+          el("b", {}, "support / support123"),
+          ", ",
+          el("b", {}, "dev / dev12345"),
+        ),
+      ),
+    ),
+  );
+  if (state.toast) app.append(toastNode());
+}
+
+/* ---------------- Daten ---------------- */
+
+async function loadBoot() {
+  const res = await fetch("/api/me", { credentials: "same-origin" });
+  const data = await res.json();
+  if (!data.member) {
+    state.me = null;
+    state.boot = null;
+    return;
+  }
+  state.me = data.member;
+  state.boot = await api("/bootstrap");
+}
+
+/** Laedt alle sichtbaren Aufgaben; Liste und Board filtern clientseitig. */
+async function refreshTasks() {
+  const data = await api("/tasks?view=all");
+  state.tasks = data.tasks;
+}
+
+/** Ist die Aufgabe mir zugewiesen (Person oder meine Gruppe)? */
+function isMine(task) {
+  const boot = state.boot || {};
+  if (boot.member && task.assignee_id === boot.member.id) return true;
+  const myTeams = (boot.teams || []).map((t) => t.id);
+  return task.team_id !== null && task.team_id !== undefined && myTeams.includes(task.team_id);
+}
+
+function filteredTasks() {
+  const boot = state.boot || {};
+  const q = (state.search || "").trim().toLowerCase();
+  let list = state.tasks || [];
+  if (q) {
+    list = list.filter((t) =>
+      (t.title + " " + t.description + " " + t.reporter + " " + t.creator + " " + (t.assignee || "")).toLowerCase().includes(q),
+    );
+  }
+  const open = (t) => t.status === "assigned" || t.status === "in_progress";
+  switch (state.filter) {
+    case "assigned":
+      return list.filter((t) => open(t) && isMine(t));
+    case "waiting":
+      return list.filter((t) => t.status === "waiting");
+    case "mine":
+      return list.filter((t) => t.creator_id === boot.member?.id);
+    case "done":
+      return list.filter((t) => t.status === "done" || t.status === "rejected");
+    default:
+      return list;
+  }
+}
+
+async function reload() {
+  await loadBoot();
+  if (!state.me) return renderLogin();
+  await refreshTasks();
+  render();
+}
+
+async function loadTeams() {
+  const data = await api("/teams");
+  state.teamsData = data.teams;
+}
+
+async function loadMembers() {
+  const data = await api("/members");
+  state.membersData = data.members;
+}
+
+async function loadMeetings() {
+  const data = await api("/meetings");
+  state.meetingsData = data.meetings;
+}
+
+
+
+async function loadUpdate() {
+  try {
+    state.update = await api("/update");
+    syncUpdateBadge();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/** Hält Sidebar-Badge und Übersichts-Banner mit dem Update-Status synchron. */
+function syncUpdateBadge() {
+  if (!state.boot || !state.update) return;
+  const u = state.update;
+  state.boot.version = u.current || state.boot.version;
+  state.boot.update = {
+    available: Boolean(u.update_available),
+    current: u.current,
+    target_version: u.target_version,
+    target_kind: u.target_kind,
+    target_ref: u.target_ref,
+    latest: u.latest ? u.latest.version : null,
+    checked_at: u.checked_at,
+    repo: u.repo,
+    status: u.status,
+    error: u.error,
+  };
+}
+
+/* ---------------- Layout ---------------- */
+
+function toastNode() {
+  return el("div", { class: "toast" + (state.toast.isError ? " error" : "") }, state.toast.message);
+}
+
+const NAV = [
+  { id: "dashboard", icon: "▦", label: "Übersicht" },
+  { id: "board", icon: "▤", label: "Board" },
+  { id: "todos", icon: "✓", label: "Aufgaben" },
+  { id: "teams", icon: "◉", label: "Teamprofile" },
+  { id: "meetings", icon: "◷", label: "Besprechungen" },
+  { id: "members", icon: "☺", label: "Mitglieder" },
+  { id: "update", icon: "↻", label: "Update", ownerOnly: true },
+];
+
+function sidebar() {
+  const boot = state.boot;
+  const badge = boot?.counts?.badge || 0;
+  return el(
+    "aside",
+    { class: "sidebar" },
+    el(
+      "div",
+      { class: "brand" },
+      el("div", { class: "brand-mark" }, "T"),
+      el(
+        "div",
+        {},
+        el("div", { class: "brand-name" }, "TeamPanel"),
+        el("div", { class: "brand-sub" }, boot?.member?.display_name || ""),
+      ),
+    ),
+    ...NAV.filter((item) => !item.ownerOnly || boot?.is_owner).map((item) =>
+      el(
+        "button",
+        {
+          class: "nav-item" + (state.view === item.id ? " active" : ""),
+          onclick: async () => {
+            state.view = item.id;
+            render();
+            if (item.id === "board") { await refreshTasks(); render(); }
+            if (item.id === "todos") await reload();
+            if (item.id === "teams") { await loadTeams(); render(); }
+            if (item.id === "meetings") { await loadMeetings(); render(); }
+            if (item.id === "members") { await loadMembers(); render(); }
+            if (item.id === "update") { await loadUpdate(); render(); }
+          },
+        },
+        el("span", { class: "icon" }, item.icon),
+        el("span", {}, item.label),
+        item.id === "todos" && badge > 0 ? el("span", { class: "badge" }, badge) : null,
+        item.id === "update" && boot?.update?.available
+          ? el("span", { class: "badge", style: "background:var(--warn)" }, "1")
+          : null,
+      ),
+    ),
+    boot?.version
+      ? el("div", { class: "small muted", style: "padding:8px 10px 0" }, "v" + boot.version)
+      : null,
+    el("div", { class: "nav-sep" }),
+    el(
+      "div",
+      { class: "who" },
+      el("div", { class: "avatar" }, initials(boot?.member?.display_name)),
+      el(
+        "div",
+        {},
+        el("div", { class: "who-name" }, boot?.member?.display_name || ""),
+        el("div", { class: "who-role" }, boot?.is_owner ? "Owner" : boot?.teams?.map((t) => t.name).join(", ") || "Mitglied"),
+      ),
+      el(
+        "button",
+        {
+          class: "ghost small right",
+          title: "Abmelden",
+          onclick: async () => {
+            await api("/logout", { method: "POST" });
+            state.me = null;
+            state.boot = null;
+            renderLogin();
+          },
+        },
+        "Abmelden",
+      ),
+    ),
+  );
+}
+
+function topbar(title, actions = []) {
+  return el(
+    "div",
+    { class: "topbar" },
+    el("h1", {}, title),
+    el("div", { class: "spacer" }),
+    ...actions,
+  );
+}
+
+function render() {
+  if (!state.me) return renderLogin();
+  const view = state.view;
+  const actions = view === "todos"
+    ? [el("button", { class: "primary", onclick: () => openCreateTask() }, "+ Neue Aufgabe")]
+    : view === "meetings"
+      ? [el("button", { class: "primary", onclick: () => openCreateMeeting() }, "+ Besprechung")]
+      : [];
+
+  const title = {
+    dashboard: "Übersicht",
+    board: "Board",
+    todos: "Aufgaben",
+    teams: "Teamprofile",
+    meetings: "Besprechungen",
+    members: "Mitglieder",
+    update: "Panel-Update",
+  }[view];
+
+  app.replaceChildren(
+    el("div", { class: "shell" }, sidebar(), el("main", { class: "main" }, topbar(title, actions), el("div", { class: "content" }, viewContent()))),
+  );
+  if (state.toast) app.append(toastNode());
+  if (state.modal) app.append(state.modal());
+}
+
+function viewContent() {
+  switch (state.view) {
+    case "dashboard": return dashboardView();
+    case "board": return boardView();
+    case "todos": return todosView();
+    case "teams": return teamsView();
+    case "meetings": return meetingsView();
+    case "members": return membersView();
+    case "update": return updatesView();
+    default: return el("div");
+  }
+}
+
+/* ---------------- Dashboard ---------------- */
+
+function dashboardView() {
+  const boot = state.boot || {};
+  const c = boot.counts || {};
+  const assigned = (state.tasks || [])
+    .filter((t) => (t.status === "assigned" || t.status === "in_progress") && isMine(t))
+    .slice(0, 6);
+  const waiting = (boot.is_owner || boot.is_support)
+    ? (state.tasks || []).filter((t) => t.status === "waiting").slice(0, 6)
+    : [];
+  const teams = boot.teams || [];
+
+  return el(
+    "div",
+    { class: "grid", style: "gap:20px" },
+    state.boot?.update?.available
+      ? el(
+          "div",
+          { class: "card", style: "border-color:#92400e;background:rgba(245,158,11,.09)" },
+          el(
+            "div",
+            { class: "spread" },
+            el(
+              "div",
+              {},
+              el("b", {}, "Update verfügbar: v" + (state.boot.update.target_version || state.boot.update.latest)),
+              el("div", { class: "muted small" },
+                "Installiert ist v" + state.boot.update.current + " – Changelog ansehen und aktualisieren."),
+            ),
+            el(
+              "button",
+              {
+                class: "primary",
+                onclick: async () => { state.view = "update"; await loadUpdate(); render(); },
+              },
+              "Ansehen",
+            ),
+          ),
+        )
+      : null,
+    el(
+      "div",
+      { class: "grid cols-4" },
+      statCard(c.assigned || 0, "Dir zugewiesen"),
+      statCard(c.waiting || 0, "In der Owner-Warteliste"),
+      statCard(c.mine || 0, "Deine eigenen ToDos"),
+      statCard(c.done || 0, "Erledigt"),
+    ),
+    el(
+      "div",
+      { class: "grid cols-2" },
+      el(
+        "div",
+        { class: "card" },
+        el("h2", {}, "Deine nächsten Aufgaben"),
+        assigned.length
+          ? el("div", { class: "list" }, ...assigned.map(taskRow))
+          : el("div", { class: "empty" }, "Nichts offen. Gute Arbeit."),
+        el("button", { class: "ghost small", style: "margin-top:12px", onclick: () => { state.view = "todos"; state.filter = "assigned"; reload(); } }, "Alle anzeigen →"),
+      ),
+      el(
+        "div",
+        { class: "card" },
+        el("h2", {}, "Warten auf Entscheidung"),
+        waiting.length
+          ? el("div", { class: "list" }, ...waiting.map(taskRow))
+          : el("div", { class: "empty" }, "Die Warteliste ist leer."),
+        el("div", { class: "flow", style: "margin-top:12px" },
+          el("span", { class: "step" }, "Support legt an"),
+          "→",
+          el("span", { class: "step" }, "Owner entscheidet"),
+          "→",
+          el("span", { class: "step" }, "Dev bekommt ToDo"),
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { class: "card" },
+      el("h2", {}, "Deine Gruppen"),
+      teams.length
+        ? el("div", { class: "inline" }, ...teams.map((t) =>
+            el("span", { class: "chip" },
+              el("span", { class: "dot", style: "background:" + t.color }),
+              t.name,
+              t.is_lead ? el("span", { class: "muted small" }, "· Leitung") : null,
+            ),
+          ))
+        : el("div", { class: "empty" }, "Du bist in keiner Gruppe."),
+    ),
+  );
+}
+
+function statCard(value, label) {
+  return el("div", { class: "card" }, el("div", { class: "stat-value" }, value), el("div", { class: "stat-label" }, label));
+}
+
+/* ---------------- Board ---------------- */
+
+const BOARD_COLUMNS = [
+  { id: "inbox", title: "Eingang", statuses: ["waiting"], createTarget: "owner", hint: "Keine offenen Meldungen." },
+  { id: "open", title: "Offen", statuses: ["private", "assigned"], createTarget: "self", hint: "Nichts offen." },
+  { id: "progress", title: "In Bearbeitung", statuses: ["in_progress"], createTarget: "self", after: "in_progress", hint: "Nichts in Arbeit." },
+  { id: "done", title: "Abgeschlossen", statuses: ["done", "rejected"], createTarget: "self", after: "done", hint: "Noch nichts abgeschlossen." },
+];
+
+function boardColumns() {
+  const boot = state.boot || {};
+  // Die Warteliste sehen nur Owner und Support.
+  return BOARD_COLUMNS.filter((col) => col.id !== "inbox" || boot.is_owner || boot.is_support);
+}
+
+function boardView() {
+  const boot = state.boot || {};
+  const tasks = state.tasks || [];
+  const columns = boardColumns();
+  const openCount = tasks.filter((t) => t.status !== "done" && t.status !== "rejected").length;
+  const teamName = boot.panel_name || "Team";
+
+  return el(
+    "div",
+    { class: "board" },
+    el(
+      "div",
+      { class: "board-head" },
+      el(
+        "div",
+        {},
+        el(
+          "div",
+          { class: "crumb" },
+          el("span", {}, "Startseite"),
+          el("span", { class: "crumb-sep" }, "›"),
+          el("span", {}, "Aufgaben"),
+          el("span", { class: "crumb-sep" }, "›"),
+          el("b", {}, "Board"),
+        ),
+        el("div", { class: "board-title" }, teamName, el("span", { class: "muted" }, " · Board")),
+      ),
+      el(
+        "div",
+        { class: "board-actions" },
+        el("span", { class: "counter-pill", title: "offen / gesamt" }, el("span", { class: "counter-dot" }), openCount + " / " + tasks.length),
+        el("span", { class: "ghost-pill" }, (boot.members ? boot.members.length : 0) + " Mitglieder"),
+        el("button", { class: "ghost-pill", onclick: async () => { state.view = "todos"; await reload(); } }, "Liste"),
+        el("button", { class: "primary", onclick: () => openCreateTask() }, "+ Neue Aufgabe"),
+      ),
+    ),
+    el(
+      "div",
+      { class: "board-cols" },
+      ...columns.map((col) => boardColumn(col, tasks.filter((t) => col.statuses.includes(t.status)))),
+    ),
+  );
+}
+
+function boardColumn(col, tasks) {
+  const node = el(
+    "div",
+    { class: "bcol" },
+    el(
+      "div",
+      { class: "bcol-head" },
+      el("span", { class: "bcol-title" }, col.title),
+      el("span", { class: "bcol-count" }, tasks.length),
+    ),
+    el(
+      "button",
+      { class: "bcol-add", onclick: () => openCreateTask({ target: col.createTarget, after: col.after }) },
+      el("span", { class: "plus" }, "+"),
+      "Neue Aufgabe",
+    ),
+    el(
+      "div",
+      { class: "bcards" },
+      ...(tasks.length ? tasks.map(boardCard) : [el("div", { class: "bcol-empty" }, col.hint || "Nichts hier.")]),
+    ),
+  );
+
+  node.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+    node.classList.add("drop");
+  });
+  node.addEventListener("dragleave", (ev) => {
+    if (!node.contains(ev.relatedTarget)) node.classList.remove("drop");
+  });
+  node.addEventListener("drop", async (ev) => {
+    ev.preventDefault();
+    node.classList.remove("drop");
+    const id = Number(ev.dataTransfer.getData("text/plain"));
+    const task = (state.tasks || []).find((t) => t.id === id);
+    if (task) await moveTaskToColumn(task, col);
+  });
+
+  return node;
+}
+
+/** Statuswechsel mit Neuladen – von Dialog und Board gemeinsam genutzt. */
+async function changeStatus(task, status, doneMessage) {
+  try {
+    await api("/tasks/" + task.id + "/status", { method: "POST", body: { status } });
+    await refreshTasks();
+    await openTask(task.id);
+    if (doneMessage) toast(doneMessage);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function boardCard(task) {
+  const card = el(
+    "div",
+    { class: "bcard", draggable: "true", onclick: () => openTask(task.id) },
+    el("div", { class: "bcard-title" }, task.title),
+    el(
+      "div",
+      { class: "bcard-meta" },
+      el("span", { class: "mini-chip" }, task.category),
+      task.priority === "hoch" || task.priority === "dringend"
+        ? el("span", { class: "mini-chip prio-" + task.priority }, task.priority)
+        : null,
+      task.team ? el("span", { class: "mini-chip" }, task.team) : null,
+      task.status === "private" ? el("span", { class: "mini-chip" }, "eigenes") : null,
+      task.status === "rejected" ? el("span", { class: "mini-chip prio-dringend" }, "abgelehnt") : null,
+    ),
+    el(
+      "div",
+      { class: "bcard-foot" },
+      task.assignee
+        ? el(
+            "span",
+            { class: "assignee" },
+            el("span", { class: "avatar-mini" }, initials(task.assignee)),
+            el("span", { class: "name" }, task.assignee),
+          )
+        : el(
+            "span",
+            { class: "assignee muted" },
+            el("span", { class: "avatar-mini ghost" }, initials(task.creator)),
+            el("span", { class: "name" }, "von " + task.creator),
+          ),
+      el("span", { class: "spacer" }),
+      el(
+        "span",
+        { class: "bcard-time" },
+        (task.comment_count ? task.comment_count + " Komm. · " : "") + when(task.updated_at),
+      ),
+    ),
+  );
+
+  card.addEventListener("dragstart", (ev) => {
+    ev.dataTransfer.setData("text/plain", String(task.id));
+    ev.dataTransfer.effectAllowed = "move";
+    card.classList.add("dragging");
+  });
+  card.addEventListener("dragend", () => card.classList.remove("dragging"));
+
+  return card;
+}
+
+async function moveTaskToColumn(task, col) {
+  if (col.statuses.includes(task.status)) return;
+
+  // Aus der Warteliste heraus braucht es ein Ziel (Person oder Gruppe).
+  if (col.id === "open" && task.status === "waiting") {
+    if (!(state.boot && state.boot.is_owner)) {
+      toast("Nur Owner können Aufgaben aus der Warteliste zuweisen.", true);
+      return;
+    }
+    toast("Aufgabe aus der Warteliste braucht ein Ziel – bitte im Dialog zuweisen.");
+    openTask(task.id);
+    return;
+  }
+
+  let status;
+  if (col.id === "inbox") status = "waiting";
+  else if (col.id === "open") status = task.assignee_id || task.team_id ? "assigned" : "private";
+  else if (col.id === "progress") status = "in_progress";
+  else status = "done";
+
+  try {
+    await api("/tasks/" + task.id + "/status", { method: "POST", body: { status } });
+    await refreshTasks();
+    render();
+  } catch (err) {
+    toast(err.message, true);
+    await refreshTasks();
+    render();
+  }
+}
+
+/* ---------------- Aufgaben ---------------- */
+
+function todosView() {
+  const filters = [
+    ["assigned", "Mir zugewiesen"],
+    ["waiting", "Owner-Warteliste"],
+    ["mine", "Meine eigenen"],
+    ["all", "Alle sichtbaren"],
+    ["done", "Erledigt"],
+  ];
+
+  const search = el("input", {
+    placeholder: "Suchen (Titel, Beschreibung, Melder)…",
+    value: state.search,
+    style: "max-width:320px",
+    oninput: (ev) => {
+      state.search = ev.target.value;
+    },
+    onkeydown: (ev) => {
+      if (ev.key === "Enter") render();
+    },
+  });
+
+  const counts = state.boot?.counts || {};
+
+  return el(
+    "div",
+    { class: "stack", style: "gap:16px" },
+    el(
+      "div",
+      { class: "spread" },
+      el("div", { class: "tabs", style: "margin:0" },
+        ...filters.map(([id, label]) =>
+          el(
+            "button",
+            {
+              class: "tab" + (state.filter === id ? " active" : ""),
+              onclick: async () => {
+                state.filter = id;
+                await refreshTasks();
+                render();
+              },
+            },
+            label,
+            id === "assigned" && counts.assigned ? el("span", { class: "badge", style: "margin-left:6px" }, counts.assigned) : null,
+            id === "waiting" && counts.waiting ? el("span", { class: "badge", style: "margin-left:6px;background:#b45309" }, counts.waiting) : null,
+          ),
+        ),
+      ),
+      search,
+    ),
+    el(
+      "div",
+      { class: "card" },
+      (() => {
+        const list = filteredTasks();
+        return list.length
+          ? el("div", { class: "list" }, ...list.map(taskRow))
+          : el("div", { class: "empty" }, "Keine Aufgaben in dieser Liste.");
+      })(),
+    ),
+    el(
+      "div",
+      { class: "card" },
+      el("h3", {}, "So funktioniert es"),
+      el("div", { class: "flow" },
+        el("span", { class: "step" }, "1. Eigene ToDo oder Meldung an Owner"),
+        "→",
+        el("span", { class: "step" }, "2. Owner-Warteliste"),
+        "→",
+        el("span", { class: "step" }, "3. Owner weist Person oder Gruppe zu"),
+        "→",
+        el("span", { class: "step" }, "4. Erledigt"),
+      ),
+      el("div", { class: "muted small", style: "margin-top:8px" },
+        "Jedes Mitglied kann eigene ToDos anlegen und Aufgaben an die Owner-Warteliste schicken. Nur Owner leiten daraus zugewiesene Aufgaben weiter.",
+      ),
+    ),
+  );
+}
+
+function taskRow(task) {
+  return el(
+    "div",
+    { class: "row", onclick: () => openTask(task.id) },
+    el(
+      "div",
+      { class: "grow" },
+      el("div", { class: "title" }, task.title),
+      el(
+        "div",
+        { class: "meta" },
+        statusPill(task.status),
+        priorityPill(task.priority),
+        el("span", {}, task.category),
+        task.assignee ? el("span", {}, "→ " + task.assignee) : null,
+        task.team ? el("span", {}, "→ " + task.team) : null,
+        task.reporter ? el("span", {}, "gemeldet von " + task.reporter) : null,
+        el("span", {}, "von " + task.creator),
+        task.comment_count ? el("span", {}, task.comment_count + " Kommentare") : null,
+        el("span", {}, when(task.updated_at)),
+      ),
+    ),
+  );
+}
+
+/* ---------------- Modal: Aufgabe ---------------- */
+
+function modalBox(title, bodyNodes, footNodes) {
+  return el(
+    "div",
+    {
+      class: "overlay",
+      onclick: (ev) => {
+        if (ev.target === ev.currentTarget) closeModal();
+      },
+    },
+    el(
+      "div",
+      { class: "modal" },
+      el("div", { class: "modal-head" }, el("h2", { style: "margin:0;font-size:15px;flex:1" }, title),
+        el("button", { class: "ghost small", onclick: closeModal }, "✕")),
+      el("div", { class: "modal-body" }, ...bodyNodes),
+      footNodes ? el("div", { class: "modal-foot" }, ...footNodes) : null,
+    ),
+  );
+}
+
+async function closeModal() {
+  state.modal = null;
+  try {
+    if (state.me) await refreshTasks();
+  } catch {
+    /* Daten bleiben vom letzten Stand */
+  }
+  render();
+}
+
+async function openTask(id) {
+  try {
+    const data = await api("/tasks/" + id);
+    state.modal = () => taskModal(data);
+    render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function taskModal(data) {
+  const task = data.task;
+  const boot = state.boot;
+  const isOwner = boot.is_owner;
+  const members = boot.members || [];
+  const teams = boot.all_teams || [];
+  const isAssignee = task.assignee_id === boot.member.id;
+  const isCreator = task.creator_id === boot.member.id;
+  const canWork = isOwner || isAssignee || (task.team_id && boot.teams.some((t) => t.id === task.team_id));
+
+  const body = [
+    el(
+      "div",
+      { class: "inline", style: "margin-bottom:14px" },
+      statusPill(task.status),
+      priorityPill(task.priority),
+      el("span", { class: "chip" }, task.category),
+      task.ticket ? el("span", { class: "chip" }, "Ticket: " + task.ticket) : null,
+      el("span", { class: "chip" }, "von " + task.creator),
+      task.assignee ? el("span", { class: "chip" }, "→ " + task.assignee) : null,
+      task.team ? el("span", { class: "chip" }, "→ Gruppe " + task.team) : null,
+    ),
+    task.description ? el("p", { style: "white-space:pre-wrap;line-height:1.55" }, task.description) : el("p", { class: "muted" }, "Keine Beschreibung."),
+    task.reporter ? el("p", { class: "muted small" }, "Gemeldet von: ", el("b", {}, task.reporter)) : null,
+  ];
+
+  if (isOwner) {
+    const assignTo = el(
+      "select",
+      {},
+      el("option", { value: "" }, "— Ziel auswählen —"),
+      el("optgroup", { label: "Person" }, ...members.map((m) =>
+        el("option", { value: "m:" + m.id, selected: task.assignee_id === m.id }, m.display_name))),
+      el("optgroup", { label: "Gruppe" }, ...teams.map((t) =>
+        el("option", { value: "t:" + t.id, selected: task.team_id === t.id }, t.name))),
+    );
+
+    body.push(
+      el(
+        "div",
+        { class: "card", style: "margin-top:16px;background:var(--bg-soft)" },
+        el("h3", {}, "Weiterleiten (Owner)"),
+        el("div", { class: "inline" },
+          el("div", { style: "flex:1;min-width:200px" }, assignTo),
+          el("button", {
+            class: "primary",
+            onclick: async () => {
+              const value = assignTo.value;
+              if (!value) return toast("Bitte ein Ziel auswählen.", true);
+              const [kind, id] = value.split(":");
+              try {
+                await api("/tasks/" + task.id + "/assign", {
+                  method: "POST",
+                  body: kind === "m" ? { member_id: Number(id) } : { team_id: Number(id) },
+                });
+                toast("Weitergeleitet.");
+                await refreshTasks();
+                await openTask(task.id);
+              } catch (err) { toast(err.message, true); }
+            },
+          }, "Zuweisen"),
+        ),
+        el("div", { class: "muted small", style: "margin-top:8px" },
+          "Zuweisen schickt die Aufgabe aus der Warteliste in die ToDo-Liste der Person oder Gruppe. Discord-Ping folgt später über den Bot."),
+      ),
+    );
+  }
+
+  // Kommentar + Arbeitsschritte
+  const commentBox = el("textarea", { placeholder: "Kommentar schreiben…" });
+
+  const foot = [];
+  // Eine wartende Aufgabe gehoert dem Owner – bis dahin gibt es hier nichts zu tun.
+  if (canWork && task.status !== "done" && (task.status !== "waiting" || isOwner)) {
+    foot.push(el("button", { onclick: () => changeStatus(task, "in_progress") }, "In Arbeit"));
+    foot.push(el("button", { class: "primary", onclick: () => changeStatus(task, "done", "Erledigt.") }, "Erledigt"));
+  }
+  if (canWork && (task.status === "done" || task.status === "rejected")) {
+    foot.push(el("button", {
+      onclick: () => changeStatus(task, task.assignee_id || task.team_id ? "assigned" : "private"),
+    }, "Wieder öffnen"));
+  }
+  if (isOwner && task.status !== "waiting") {
+    foot.push(el("button", { class: "ghost", onclick: () => changeStatus(task, "waiting") }, "Zurück in Warteliste"));
+  }
+
+  body.push(
+    el("div", { class: "card", style: "margin-top:16px;background:var(--bg-soft)" },
+      el("h3", {}, "Verlauf"),
+      data.events.length
+        ? el("div", { class: "timeline" }, ...data.events.map((e) =>
+            el("div", { class: "timeline-item" },
+              el("div", {}, el("b", {}, e.author), " ", EVENT_LABEL[e.kind] || e.kind,
+                e.detail ? el("span", { class: "muted" }, " · ", e.detail) : null),
+              el("div", { class: "when" }, when(e.created_at)),
+            ),
+          ))
+        : el("div", { class: "muted small" }, "Noch nichts passiert."),
+    ),
+  );
+
+  body.push(
+    el("div", { class: "card", style: "margin-top:16px;background:var(--bg-soft)" },
+      el("h3", {}, "Kommentare"),
+      data.comments.length
+        ? el("div", { class: "stack" }, ...data.comments.map((c) =>
+            el("div", { class: "comment" },
+              el("div", { class: "spread" },
+                el("b", {}, c.author),
+                el("span", { class: "muted small" }, when(c.created_at)),
+              ),
+              el("div", { style: "white-space:pre-wrap;margin-top:6px" }, c.body),
+            ),
+          ))
+        : el("div", { class: "muted small", style: "margin-bottom:10px" }, "Noch keine Kommentare."),
+      el("div", { style: "margin-top:10px" }, commentBox,
+        el("button", {
+          class: "small",
+          style: "margin-top:8px",
+          onclick: async () => {
+            if (!commentBox.value.trim()) return;
+            try {
+              await api("/tasks/" + task.id + "/comments", { method: "POST", body: { body: commentBox.value } });
+              await refreshTasks();
+              await openTask(task.id);
+            } catch (err) { toast(err.message, true); }
+          },
+        }, "Kommentar senden"),
+      ),
+    ),
+  );
+
+  if (isCreator || isOwner) {
+    foot.push(el("button", {
+      class: "danger",
+      onclick: async () => {
+        if (!confirm("Aufgabe wirklich löschen?")) return;
+        try {
+          await api("/tasks/" + task.id, { method: "DELETE" });
+          closeModal();
+          await refreshTasks();
+          render();
+        } catch (err) { toast(err.message, true); }
+      },
+    }, "Löschen"));
+  }
+
+  return modalBox(task.title, body, foot);
+}
+
+/* ---------------- Modal: neue Aufgabe ---------------- */
+
+function openCreateTask(preset = {}) {
+  const boot = state.boot;
+  const members = (boot.members || []).filter((m) => m.id !== boot.member.id);
+  const teams = boot.all_teams || [];
+
+  const title = el("input", { placeholder: "Kurz und klar: was ist zu tun?" });
+  const description = el("textarea", { placeholder: "Details, Schritte zum Nachstellen, Links…" });
+  const reporter = el("input", { placeholder: "Wer hat es gemeldet? (z. B. Member Alex)" });
+  const ticket = el("input", { placeholder: "Ticket-/Anliegen-Nummer (optional)" });
+  const category = el("select", {},
+    ...["Allgemein", "Bug", "Feature", "Support", "Moderation", "Organisation"].map((c) => el("option", { value: c }, c)));
+  const priority = el("select", {},
+    ...[["niedrig", "Niedrig"], ["normal", "Normal"], ["hoch", "Hoch"], ["dringend", "Dringend"]]
+      .map(([v, l]) => el("option", { value: v, selected: v === "normal" }, l)));
+
+  const target = el("select", {},
+    el("option", { value: "self" }, "Meine eigene ToDo (privat)"),
+    el("option", { value: "owner" }, "An die Owner-Warteliste (Entscheidung nötig)"),
+    el("optgroup", { label: "Direkt zuweisen (nur Owner)" },
+      ...members.map((m) => el("option", { value: "m:" + m.id }, "Person: " + m.display_name)),
+      ...teams.map((t) => el("option", { value: "t:" + t.id }, "Gruppe: " + t.name)),
+    ),
+  );
+
+  if (!boot.is_owner) {
+    // Nicht-Owner duerfen nur privat oder in die Warteliste
+    target.querySelectorAll("optgroup").forEach((g) => g.remove());
+  }
+  if (preset.target) target.value = preset.target;
+
+  state.modal = () => modalBox(
+    "Neue Aufgabe",
+    [
+      el("div", { class: "field" }, el("label", {}, "Titel"), title),
+      el("div", { class: "field" }, el("label", {}, "Beschreibung"), description),
+      el("div", { class: "grid cols-2", style: "gap:12px" },
+        el("div", { class: "field" }, el("label", {}, "Wohin?"), target),
+        el("div", { class: "field" }, el("label", {}, "Kategorie"), category),
+      ),
+      el("div", { class: "grid cols-2", style: "gap:12px" },
+        el("div", { class: "field" }, el("label", {}, "Priorität"), priority),
+        el("div", { class: "field" }, el("label", {}, "Gemeldet von"), reporter),
+      ),
+      el("div", { class: "field" }, el("label", {}, "Ticket-Referenz"), ticket),
+      el("div", { class: "muted small" },
+        "Ablauf: Meldung aufnehmen → an Owner-Warteliste → Owner leitet an Person oder Gruppe weiter, die es in ihrer ToDo-Liste sieht."),
+    ],
+    [
+      el("button", { class: "ghost", onclick: closeModal }, "Abbrechen"),
+      el("button", {
+        class: "primary",
+        onclick: async () => {
+          if (!title.value.trim()) return toast("Titel fehlt.", true);
+          const body = {
+            title: title.value,
+            description: description.value,
+            reporter: reporter.value,
+            ticket: ticket.value,
+            category: category.value,
+            priority: priority.value,
+          };
+          const t = target.value;
+          if (t === "owner") body.to_owner = true;
+          else if (t.startsWith("m:")) body.assignee_id = Number(t.slice(2));
+          else if (t.startsWith("t:")) body.team_id = Number(t.slice(2));
+          try {
+            const created = await api("/tasks", { method: "POST", body });
+            // Spalten-Vorgabe (z. B. "In Bearbeitung") direkt anwenden. Ein Fehler
+            // dabei darf das Anlegen nicht wiederholen lassen.
+            if (preset.after && created && created.task) {
+              try {
+                await api("/tasks/" + created.task.id + "/status", {
+                  method: "POST",
+                  body: { status: preset.after },
+                });
+              } catch (err) {
+                toast("Angelegt, aber Spaltenwechsel fehlgeschlagen: " + err.message, true);
+              }
+            }
+            await closeModal();
+            toast("Aufgabe angelegt.");
+          } catch (err) { toast(err.message, true); }
+        },
+      }, "Anlegen"),
+    ],
+  );
+  render();
+}
+
+/* ---------------- Teamprofile ---------------- */
+
+function teamsView() {
+  const data = { teams: state.teamsData || [] };
+  const cards = data.teams.map((team) => {
+    const teamTasks = state.tasks.filter((t) => t.team_id === team.id && (t.status === "assigned" || t.status === "in_progress"));
+    return el(
+      "div",
+      { class: "card" },
+      el("div", { class: "spread", style: "margin-bottom:12px" },
+        el("h2", { style: "margin:0;display:flex;align-items:center;gap:8px" },
+          el("span", { class: "dot", style: "background:" + team.color }), team.name),
+        el("span", { class: "chip" }, team.members.length + " Mitglieder"),
+      ),
+      team.description ? el("p", { class: "muted small", style: "margin-top:0" }, team.description) : null,
+      el("h3", { style: "margin-top:14px" }, "Mitglieder"),
+      team.members.length
+        ? el("div", { class: "list" }, ...team.members.map((m) =>
+            el("div", { class: "row", style: "cursor:default" },
+              el("div", { class: "avatar" }, initials(m.display_name)),
+              el("div", { class: "grow" },
+                el("div", { class: "title" }, m.display_name),
+                el("div", { class: "meta" }, el("span", {}, "@" + m.username)),
+              ),
+              m.is_lead ? el("span", { class: "pill" }, "Leitung") : null,
+              el("button", {
+                class: "ghost small",
+                onclick: () => openMemberProfile(m.id),
+              }, "Profil"),
+            ),
+          ))
+        : el("div", { class: "muted small" }, "Noch keine Mitglieder."),
+      el("h3", { style: "margin-top:16px" }, "Offene Aufgaben der Gruppe"),
+      teamTasks.length
+        ? el("div", { class: "list" }, ...teamTasks.map(taskRow))
+        : el("div", { class: "muted small" }, "Nichts offen."),
+    );
+  });
+
+  const createCard = state.boot.is_owner
+    ? (() => {
+        const name = el("input", { placeholder: "z. B. Moderation" });
+        const desc = el("input", { placeholder: "Kurzbeschreibung" });
+        return el("div", { class: "card" },
+          el("h2", {}, "Neue Gruppe anlegen"),
+          el("div", { class: "field" }, el("label", {}, "Name"), name),
+          el("div", { class: "field" }, el("label", {}, "Beschreibung"), desc),
+          el("button", {
+            class: "primary",
+            onclick: async () => {
+              if (!name.value.trim()) return toast("Name fehlt.", true);
+              try {
+                await api("/teams", { method: "POST", body: { name: name.value, description: desc.value } });
+                toast("Gruppe angelegt.");
+                await reload();
+              } catch (err) { toast(err.message, true); }
+            },
+          }, "Anlegen"),
+        );
+      })()
+    : null;
+
+  return el("div", { class: "grid cols-2" }, ...cards, createCard);
+}
+
+async function openMemberProfile(id) {
+  try {
+    const data = await api("/members/" + id);
+    const open = data.tasks.filter((t) => t.status === "assigned" || t.status === "in_progress");
+    const done = data.tasks.filter((t) => t.status === "done");
+    state.modal = () => modalBox(
+      data.member.display_name,
+      [
+        el("div", { class: "inline", style: "margin-bottom:14px" },
+          el("div", { class: "avatar", style: "width:44px;height:44px;font-size:16px" }, initials(data.member.display_name)),
+          el("div", {},
+            el("div", { style: "font-weight:700" }, data.member.display_name),
+            el("div", { class: "muted small" }, "@" + data.member.username + (data.is_owner ? " · Owner" : "")),
+          ),
+        ),
+        el("h3", {}, "Gruppen"),
+        data.teams.length
+          ? el("div", { class: "inline" }, ...data.teams.map((t) =>
+              el("span", { class: "chip" }, el("span", { class: "dot", style: "background:" + t.color }), t.name)))
+          : el("div", { class: "muted small" }, "Keine Gruppe."),
+        el("h3", { style: "margin-top:16px" }, "Offene ToDos (" + open.length + ")"),
+        open.length ? el("div", { class: "list" }, ...open.map(taskRow)) : el("div", { class: "muted small" }, "Nichts offen."),
+        el("h3", { style: "margin-top:16px" }, "Erledigt (" + done.length + ")"),
+        done.length ? el("div", { class: "list" }, ...done.slice(0, 8).map(taskRow)) : el("div", { class: "muted small" }, "Noch nichts erledigt."),
+      ],
+      [el("button", { class: "ghost", onclick: closeModal }, "Schließen")],
+    );
+    render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* ---------------- Mitglieder ---------------- */
+
+function membersView() {
+  const data = { members: state.membersData || [] };
+  return el("div", { class: "grid cols-2" },
+    el("div", { class: "card" },
+      el("h2", {}, "Mitglieder (" + data.members.length + ")"),
+      el("div", { class: "list" }, ...data.members.map((m) =>
+        el("div", { class: "row", onclick: () => openMemberProfile(m.id) },
+          el("div", { class: "avatar" }, initials(m.display_name)),
+          el("div", { class: "grow" },
+            el("div", { class: "title" }, m.display_name),
+            el("div", { class: "meta" },
+              el("span", {}, "@" + m.username),
+              m.is_owner ? el("span", { class: "pill" }, "Owner") : null,
+              m.teams.length ? el("span", {}, m.teams.map((t) => t.name).join(", ")) : el("span", {}, "keine Gruppe"),
+            ),
+          ),
+        ),
+      )),
+    ),
+    el("div", { class: "card" },
+      el("h2", {}, "Regeln im Panel"),
+      el("div", { class: "stack small muted" },
+        el("div", {}, "• Jedes Mitglied kann eigene (private) ToDos anlegen."),
+        el("div", {}, "• Meldungen landen in der Owner-Warteliste."),
+        el("div", {}, "• Owner weisen Personen oder Gruppen zu."),
+        el("div", {}, "• Zugewiesene Aufgaben sieht die Person oder die Gruppe."),
+        el("div", {}, "• Alles wird im Verlauf der Aufgabe protokolliert."),
+      ),
+    ),
+  );
+}
+
+/* ---------------- Besprechungen ---------------- */
+
+function meetingsView() {
+  const data = { meetings: state.meetingsData || [] };
+  const meetings = data.meetings || [];
+  return el("div", { class: "grid cols-2" },
+    el("div", { class: "card" },
+      el("h2", {}, "Kommende & vergangene Besprechungen"),
+      meetings.length
+        ? el("div", { class: "list" }, ...meetings.map((m) =>
+            el("div", { class: "row", onclick: () => openMeeting(m.id) },
+              el("div", { class: "grow" },
+                el("div", { class: "title" }, m.title),
+                el("div", { class: "meta" },
+                  el("span", {}, new Date(m.starts_at).toLocaleString("de-DE")),
+                  el("span", {}, "von " + m.creator),
+                ),
+              ),
+            ),
+          ))
+        : el("div", { class: "empty" }, "Noch keine Besprechung geplant."),
+    ),
+    el("div", { class: "card" },
+      el("h2", {}, "So läuft eine Besprechung"),
+      el("div", { class: "flow" },
+        el("span", { class: "step" }, "Termin anlegen"),
+        "→",
+        el("span", { class: "step" }, "Teilnahme eintragen"),
+        "→",
+        el("span", { class: "step" }, "Protokoll ergänzen"),
+      ),
+      el("p", { class: "muted small" }, "Anwesenheit wird pro Mitglied gespeichert; Owner können sie für andere setzen."),
+    ),
+  );
+}
+
+async function openMeeting(id) {
+  try {
+    const data = await api("/meetings/" + id);
+    const m = data.meeting;
+    const notes = el("textarea", { style: "min-height:140px", placeholder: "Protokoll, Beschlüsse, offene Punkte…" });
+    notes.value = m.notes || "";
+    const isOwner = state.boot.is_owner;
+
+    state.modal = () => modalBox(
+      m.title,
+      [
+        el("div", { class: "muted small", style: "margin-bottom:14px" },
+          new Date(m.starts_at).toLocaleString("de-DE"), " · von ", m.creator),
+        el("h3", {}, "Anwesenheit"),
+        el("div", { class: "list" }, ...data.attendance.map((a) =>
+          el("div", { class: "row", style: "cursor:default" },
+            el("div", { class: "avatar" }, initials(a.display_name)),
+            el("div", { class: "grow" }, el("div", { class: "title" }, a.display_name)),
+            (() => {
+              const sel = el("select", { style: "width:auto" },
+                ...["offen", "anwesend", "abgemeldet", "entschuldigt"].map((s) =>
+                  el("option", { value: s, selected: a.status === s }, s)));
+              sel.disabled = !(isOwner || a.member_id === state.boot.member.id);
+              sel.addEventListener("change", async () => {
+                try {
+                  await api("/meetings/" + id + "/attendance", {
+                    method: "POST",
+                    body: { member_id: a.member_id, status: sel.value },
+                  });
+                  toast("Gespeichert.");
+                } catch (err) { toast(err.message, true); }
+              });
+              return sel;
+            })(),
+          ),
+        )),
+        el("h3", { style: "margin-top:18px" }, "Protokoll"),
+        notes,
+      ],
+      [
+        el("button", { class: "ghost", onclick: closeModal }, "Schließen"),
+        el("button", {
+          class: "primary",
+          onclick: async () => {
+            try {
+              await api("/meetings/" + id + "/notes", { method: "POST", body: { notes: notes.value } });
+              toast("Protokoll gespeichert.");
+            } catch (err) { toast(err.message, true); }
+          },
+        }, "Protokoll speichern"),
+      ],
+    );
+    render();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function openCreateMeeting() {
+  const title = el("input", { placeholder: "z. B. Weekly Team-Meeting" });
+  const starts = el("input", { type: "datetime-local" });
+  const notes = el("textarea", { placeholder: "Agenda (optional)" });
+  const memberChecks = (state.boot.members || []).map((m) => ({ id: m.id, node: el("input", { type: "checkbox", checked: "checked" }), name: m.display_name }));
+  const attendees = memberChecks.length
+    ? el("div", { class: "grid cols-2", style: "gap:6px" }, ...memberChecks.map((m) =>
+        el("label", { style: "display:flex;align-items:center;gap:8px;color:var(--text);margin:0" }, m.node, m.name)))
+    : el("div", { class: "muted small" }, "Noch keine Mitglieder.");
+
+  state.modal = () => modalBox(
+    "Neue Besprechung",
+    [
+      el("div", { class: "field" }, el("label", {}, "Titel"), title),
+      el("div", { class: "field" }, el("label", {}, "Termin"), starts),
+      el("div", { class: "field" }, el("label", {}, "Teilnehmer"), attendees),
+      el("div", { class: "field" }, el("label", {}, "Agenda / Notizen"), notes),
+    ],
+    [
+      el("button", { class: "ghost", onclick: closeModal }, "Abbrechen"),
+      el("button", {
+        class: "primary",
+        onclick: async () => {
+          if (!title.value.trim() || !starts.value) return toast("Titel und Termin sind Pflicht.", true);
+          try {
+            const created = await api("/meetings", {
+              method: "POST",
+              body: { title: title.value, starts_at: starts.value.replace("T", " "), notes: notes.value },
+            });
+            const ids = memberChecks.filter((m) => m.node.checked).map((m) => m.id);
+            if (ids.length) {
+              await api("/meetings/" + created.id + "/attendees", { method: "POST", body: { member_ids: ids } });
+            }
+            closeModal();
+            toast("Besprechung angelegt.");
+            await loadMeetings();
+            render();
+          } catch (err) { toast(err.message, true); }
+        },
+      }, "Anlegen"),
+    ],
+  );
+  render();
+}
+
+/* ---------------- Update ---------------- */
+
+function updatesView() {
+  const u = state.update || {};
+  const boot = state.boot || {};
+  const current = u.current || boot.version || "–";
+  const latest = u.latest || null;
+  const available = Boolean(u.update_available);
+  const repo = u.repo || null;
+  const repoSource = u.repo_source;
+  // Ziel = das, was der Knopf wirklich installiert (Branch-Stand bzw. Release).
+  const targetVersion = u.target_version || (latest ? latest.version : null);
+  const targetKind = u.target_kind;
+  const targetRef = u.target_ref;
+  const canInstall = targetKind === "branch";
+
+  const runCheck = async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Suche…";
+    try {
+      state.update = await api("/update/check", { method: "POST" });
+      state.updateLog = [];
+      syncUpdateBadge();
+      const u = state.update;
+      toast(
+        u.update_available
+          ? "Neue Version v" + (u.target_version || u.latest?.version || "?") + " verfügbar."
+          : u.status === "no-repo"
+            ? "Kein GitHub-Repository konfiguriert (GITHUB_REPO setzen)."
+            : u.status === "no-release"
+              ? "Repo verbunden, aber noch keine Version gefunden."
+              : u.status === "error"
+                ? "Update-Check fehlgeschlagen."
+                : "Das Panel ist aktuell.",
+        u.status === "error",
+      );
+      render();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Nach Updates suchen";
+    }
+  };
+
+  const runApply = async (ev) => {
+    if (!confirm("Panel jetzt per git pull aktualisieren? Die Datenbank wird vorher gesichert.")) return;
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "Update läuft…";
+    try {
+      const res = await api("/update/apply", { method: "POST" });
+      state.updateLog = res.steps || [];
+      toast(res.message);
+      if (res.restart_required) {
+        const seconds = (res.restart_in_seconds || 3) + 3;
+        setTimeout(() => location.reload(), seconds * 1000);
+        render();
+      } else {
+        await loadUpdate();
+        await reload();
+      }
+    } catch (err) {
+      // Fehlgeschlagene Updates liefern ihre Schritte mit – dauerhaft anzeigen.
+      if (err.data && Array.isArray(err.data.steps)) state.updateLog = err.data.steps;
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = "Update installieren";
+      render();
+    }
+  };
+
+  return el(
+    "div",
+    { class: "grid", style: "gap:20px" },
+    available
+      ? el(
+          "div",
+          { class: "card", style: "border-color:#166534;background:rgba(34,197,94,.10)" },
+          el("h2", { style: "margin:0 0 6px" }, "Update verfügbar"),
+          el("div", { class: "muted small" },
+            "Installiert: v" + current + " · Verfügbar: v" + (targetVersion || "?") +
+              (targetRef ? " (" + targetRef + ")" : "")),
+        )
+      : null,
+    el(
+      "div",
+      { class: "grid cols-3" },
+      el(
+        "div",
+        { class: "card" },
+        el("div", { class: "stat-value" }, "v" + current),
+        el("div", { class: "stat-label" }, "Installierte Version"),
+      ),
+      el(
+        "div",
+        { class: "card" },
+        el("div", { class: "stat-value" }, targetVersion ? "v" + targetVersion : "–"),
+        el("div", { class: "stat-label" },
+          targetVersion
+            ? targetKind === "branch"
+              ? "Update-Ziel (" + (targetRef || "Branch") + ")"
+              : "Neueste Version (Release)"
+            : "Kein Update-Ziel gefunden"),
+      ),
+      el(
+        "div",
+        { class: "card" },
+        el("div", { class: "stat-value", style: "font-size:15px;font-weight:600;word-break:break-all" }, repo || "nicht gesetzt"),
+        el("div", { class: "stat-label" }, repoSource === "git" ? "Repository (aus Git-Remote)" : "Repository (GITHUB_REPO)"),
+      ),
+    ),
+    el(
+      "div",
+      { class: "card" },
+      el(
+        "div",
+        { class: "spread" },
+        el("h2", { style: "margin:0" }, "Aktionen"),
+        el("span", { class: "muted small" },
+          u.checked_at ? "Zuletzt geprüft: " + when(u.checked_at) : "Noch nicht geprüft"),
+      ),
+      el("div", { class: "inline", style: "margin-top:12px" },
+        el("button", { onclick: runCheck }, "Nach Updates suchen"),
+        available && canInstall
+          ? el("button", { class: "primary", onclick: runApply }, "Update installieren")
+          : null,
+        repo
+          ? el(
+              "a",
+              { class: "chip", href: "https://github.com/" + repo, target: "_blank", rel: "noreferrer" },
+              "GitHub öffnen ↗",
+            )
+          : null,
+      ),
+      u.error ? el("div", { class: "muted small", style: "margin-top:12px;color:#fca5a5" }, u.error) : null,
+      available && !canInstall
+        ? el("div", { class: "muted small", style: "margin-top:12px" },
+            "Dieses Update lässt sich nicht automatisch einspielen, weil kein Git-Checkout mit Upstream erkannt wurde. Bitte manuell aktualisieren: git pull && bun install, danach neu starten.")
+        : null,
+    ),
+    latest && targetVersion && latest.version === targetVersion
+      ? el(
+          "div",
+          { class: "card" },
+          el("h2", {}, "Changelog " + latest.tag),
+          el("div", { class: "muted small", style: "margin-bottom:10px" },
+            latest.name,
+            latest.published_at ? " · " + new Date(latest.published_at).toLocaleDateString("de-DE") : "",
+            latest.prerelease ? " · Vorabversion" : "",
+            latest.url
+              ? el("a", { href: latest.url, target: "_blank", rel: "noreferrer", style: "margin-left:8px" }, "Release ansehen ↗")
+              : null,
+          ),
+          el(
+            "pre",
+            { style: "white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.6;margin:0;background:var(--bg-soft);border:1px solid var(--border);border-radius:8px;padding:14px;max-height:320px;overflow:auto" },
+            latest.notes || "Kein Changelog hinterlegt.",
+          ),
+        )
+      : null,
+    latest && targetVersion && latest.version !== targetVersion
+      ? el(
+          "div",
+          { class: "card" },
+          el("h2", {}, "Letztes GitHub-Release"),
+          el("div", { class: "muted small" },
+            "v" + latest.version + " ist nicht das Update-Ziel (installiert wird v" + targetVersion +
+              ") – der Changelog wird deshalb nicht angezeigt.",
+            latest.url
+              ? el("a", { href: latest.url, target: "_blank", rel: "noreferrer", style: "margin-left:8px" }, "Release ansehen ↗")
+              : null),
+        )
+      : null,
+    state.updateLog && state.updateLog.length
+      ? el(
+          "div",
+          { class: "card" },
+          el("h2", {}, "Letztes Update"),
+          el("div", { class: "timeline" }, ...state.updateLog.map((line) =>
+            el("div", { class: "timeline-item" }, el("div", { class: "small" }, String(line))),
+          )),
+        )
+      : null,
+    !repo
+      ? el(
+          "div",
+          { class: "card", style: "border-color:#92400e" },
+          el("h2", {}, "Repository einrichten"),
+          el("div", { class: "stack small muted" },
+            el("div", {}, "Setze im Egg die Variable ", el("b", {}, "GITHUB_REPO=dein-name/team-panel"), "."),
+            el("div", {}, "Verglichen wird der Upstream-Branch (z. B. origin/main) – GitHub-Releases liefern nur den Changelog."),
+            el("div", {}, "Optional: ", el("b", {}, "GITHUB_TOKEN"), " für höhere API-Limits (60 Anfragen/Stunde ohne Token)."),
+            el("div", {}, "Updates laufen über ", el("b", {}, "git pull --ff-only"), " – der Server muss also per Git-Repo installiert sein."),
+          ),
+        )
+      : null,
+    el(
+      "div",
+      { class: "card" },
+      el("h2", {}, "So funktioniert das Selbst-Update"),
+      el("div", { class: "stack small muted" },
+        el("div", {}, "1. Beim Start und alle 6 Stunden prüft das Panel den Stand des Upstream-Branches und das neueste Release."),
+        el("div", {}, "2. Owner sehen hier Changelog und einen Update-Knopf."),
+        el("div", {}, "3. Vor dem Update wird die Datenbank konsistent nach data/backups/ gesichert (die letzten 10 bleiben)."),
+        el("div", {}, "4. Danach git pull --ff-only; bei geänderter package.json werden Abhängigkeiten nachgezogen – schlägt das fehl, wird zurückgerollt."),
+        el("div", {}, "5. Im Egg startet der Prozess neu – lokal bitte selbst neu starten."),
+        el("div", {}, "Lokale Code-Änderungen blockieren das Update bewusst, damit nichts überschrieben wird."),
+      ),
+    ),
+  );
+}
+
+/* ---------------- Start ---------------- */
+
+(async function start() {
+  try {
+    await loadBoot();
+  } catch {
+    state.me = null;
+  }
+  if (!state.me) return renderLogin();
+  try {
+    await refreshTasks();
+  } catch {
+    state.tasks = [];
+  }
+  render();
+})();

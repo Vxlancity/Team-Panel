@@ -1,0 +1,19 @@
+node_modules/
+data/
+.env
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Editor / Tooling
+.idea/
+.vscode/
+.freebuff/
+.cloud-attachments/
+
+# Fremdes Projekt (Java/Maven), gehoert nicht ins Panel-Repo
+rework/
+
+# Logs
+*.log
