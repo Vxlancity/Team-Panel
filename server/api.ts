@@ -11,7 +11,9 @@ import {
   takeOAuthState,
 } from "./discord.ts";
 import {
-  addComment, assign, canSee, decorate, getTask, HttpError, isOpen, isSupport, release, setStatus,
+  addChecklistItem, addComment, addDependency, assign, canEditTask, canSee, checklistItems,
+  decorate, deleteChecklistItem, getTask, HttpError, isOpen, isSupport, isUnfinished, isValidDueDate,
+  normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
 } from "./tasks.ts";
 import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState } from "./update.ts";
 
@@ -265,6 +267,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       (t) => t.assignee_id === me.id || (t.team_id !== null && myTeams.includes(t.team_id)),
     );
     const badge = assigned.filter(isOpen).length;
+    const today = todayIso();
+    const overdue = visible.filter((t) => Boolean(t.due_at && t.due_at < today && isUnfinished(t))).length;
     const update = getUpdateState();
     return json({
       member: me,
@@ -293,6 +297,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         mine: visible.filter((t) => t.creator_id === me.id && t.status === "private").length,
         waiting: visible.filter((t) => t.status === "waiting").length,
         done: visible.filter((t) => t.status === "done").length,
+        overdue,
       },
     });
   }
@@ -332,6 +337,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       list = list.filter((t) => t.creator_id === me.id);
     } else if (view === "done") {
       list = list.filter((t) => t.status === "done" || t.status === "rejected");
+    } else if (view === "overdue") {
+      const today = todayIso();
+      list = list.filter((t) => Boolean(t.due_at && t.due_at < today && isUnfinished(t)));
     }
     const search = (url.searchParams.get("q") ?? "").toLowerCase();
     if (search) {
@@ -340,7 +348,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
           t.reporter.toLowerCase().includes(search),
       );
     }
-    return json({ tasks: list.map(decorate) });
+    return json({ tasks: list.map((task) => decorate(task, me.id)) });
   }
 
   if (parts[0] === "tasks" && parts.length === 1 && method === "POST") {
@@ -349,6 +357,15 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     if (!title) return json({ error: "Titel fehlt." }, 400);
     const priority = ["niedrig", "normal", "hoch", "dringend"].includes(str(b.priority))
       ? str(b.priority) : "normal";
+    const due = str(b.due_at).trim();
+    if (due && !isValidDueDate(due)) return json({ error: "Ungültiges Fälligkeitsdatum." }, 400);
+    let labels: string[] = [];
+    try {
+      labels = normalizeLabels(b.labels);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
 
     let status = "private";
     let assigneeId: number | null = null;
@@ -377,8 +394,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
 
     const res = db.query(`
-      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id, assignee_id, team_id, ticket)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id, assignee_id, team_id, ticket, due_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         title,
         str(b.description),
@@ -390,11 +407,13 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         assigneeId,
         teamId,
         str(b.ticket).trim(),
+        due || null,
       );
     const id = Number(res.lastInsertRowid);
+    if (labels.length) replaceLabels(id, labels);
     logEvent(id, me.id, "erstellt", status);
     if (status === "waiting") logEvent(id, me.id, "in_warteliste");
-    return json({ task: decorate(getTask(id)!) }, 201);
+    return json({ task: decorate(getTask(id)!, me.id) }, 201);
   }
 
   if (parts[0] === "tasks" && parts.length >= 2) {
@@ -414,25 +433,105 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         SELECT e.id, e.kind, e.detail, e.created_at, m.display_name AS author
         FROM events e JOIN members m ON m.id = e.author_id
         WHERE e.task_id = ? ORDER BY e.id ASC`).all(id);
-      return json({ task: decorate(task), comments, events, is_owner: owner });
+      return json({
+        task: decorate(task, me.id),
+        comments,
+        events,
+        checklist: checklistItems(task.id),
+        is_owner: owner,
+        can_edit: canEditTask(task, me.id),
+      });
+    }
+
+    // ---------- Planung: Fälligkeit und Labels ----------
+    if (parts[2] === "plan" && parts.length === 3 && method === "POST") {
+      if (!canEditTask(task, me.id)) return json({ error: "Kein Zugriff." }, 403);
+      const b = await body(req);
+      let due: string | null | undefined;
+      if ("due_at" in b) {
+        const value = str(b.due_at).trim();
+        if (value && !isValidDueDate(value)) return json({ error: "Ungültiges Fälligkeitsdatum." }, 400);
+        due = value || null;
+      }
+      let labels: string[] | null = null;
+      if ("labels" in b) {
+        try {
+          labels = normalizeLabels(b.labels);
+        } catch (err) {
+          if (err instanceof HttpError) return json({ error: err.message }, err.status);
+          throw err;
+        }
+      }
+      if (due === undefined && labels === null) return json({ error: "Keine Änderung übergeben." }, 400);
+      const detail: string[] = [];
+      db.transaction(() => {
+        if (due !== undefined) {
+          db.query("UPDATE tasks SET due_at = ? WHERE id = ?").run(due, id);
+          detail.push(due ? `fällig ${due}` : "Fälligkeit entfernt");
+        }
+        if (labels !== null) {
+          replaceLabels(id, labels);
+          detail.push(labels.length ? `Labels: ${labels.join(", ")}` : "Labels entfernt");
+        }
+        if (detail.length) logEvent(id, me.id, "planung", detail.join(" · ").slice(0, 200));
+      })();
+      return json({ task: decorate(getTask(id)!, me.id) });
+    }
+
+    // ---------- Checkliste ----------
+    if (parts[2] === "checklist" && parts.length === 3 && method === "POST") {
+      const b = await body(req);
+      addChecklistItem(task, me.id, str(b.body));
+      return json({ task: decorate(getTask(id)!, me.id) }, 201);
+    }
+
+    if (parts[2] === "checklist" && parts[3] && method === "POST") {
+      const itemId = num(parts[3]);
+      if (!itemId) return json({ error: "Ungültige ID." }, 400);
+      const b = await body(req);
+      setChecklistItem(task, me.id, itemId, b.done === true);
+      return json({ task: decorate(getTask(id)!, me.id) });
+    }
+
+    if (parts[2] === "checklist" && parts[3] && method === "DELETE") {
+      const itemId = num(parts[3]);
+      if (!itemId) return json({ error: "Ungültige ID." }, 400);
+      deleteChecklistItem(task, me.id, itemId);
+      return json({ task: decorate(getTask(id)!, me.id) });
+    }
+
+    // ---------- Blockierende Abhängigkeiten ----------
+    if (parts[2] === "dependencies" && parts.length === 3 && method === "POST") {
+      const b = await body(req);
+      const blockerId = num(b.depends_on_id);
+      if (!blockerId) return json({ error: "Aufgabe fehlt." }, 400);
+      addDependency(task, me.id, blockerId);
+      return json({ task: decorate(getTask(id)!, me.id) }, 201);
+    }
+
+    if (parts[2] === "dependencies" && parts[3] && method === "DELETE") {
+      const blockerId = num(parts[3]);
+      if (!blockerId) return json({ error: "Ungültige ID." }, 400);
+      removeDependency(task, me.id, blockerId);
+      return json({ task: decorate(getTask(id)!, me.id) });
     }
 
     if (parts[2] === "assign" && method === "POST") {
       const b = await body(req);
       assign(task, me.id, { memberId: num(b.member_id), teamId: num(b.team_id) });
-      return json({ task: decorate(getTask(id)!) });
+      return json({ task: decorate(getTask(id)!, me.id) });
     }
 
     if (parts[2] === "release" && method === "POST") {
       const b = await body(req);
       release(task, me.id, str(b.note));
-      return json({ task: decorate(getTask(id)!) });
+      return json({ task: decorate(getTask(id)!, me.id) });
     }
 
     if (parts[2] === "status" && method === "POST") {
       const b = await body(req);
       setStatus(task, me.id, str(b.status));
-      return json({ task: decorate(getTask(id)!) });
+      return json({ task: decorate(getTask(id)!, me.id) });
     }
 
     if (parts[2] === "comments" && method === "POST") {
@@ -458,7 +557,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         db.query(`UPDATE tasks SET ${fields.join(", ")}, updated_at = datetime('now') WHERE id = ?`).run(...values);
         logEvent(id, me.id, "bearbeitet");
       }
-      return json({ task: decorate(getTask(id)!) });
+      return json({ task: decorate(getTask(id)!, me.id) });
     }
 
     if (parts.length === 2 && method === "DELETE") {
@@ -534,7 +633,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       member,
       teams: q.memberTeams.all(id),
       is_owner: isOwner(id),
-      tasks: tasks.map(decorate),
+      tasks: tasks.map((task) => decorate(task, me.id)),
     });
   }
 

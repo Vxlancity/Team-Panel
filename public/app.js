@@ -7,6 +7,7 @@ const state = {
   tasks: [],
   filter: "assigned",
   search: "",
+  labelFilter: "",
   toast: null,
   modal: null,
   teamsData: [],
@@ -245,6 +246,78 @@ function when(iso) {
   return d.toLocaleDateString("de-DE");
 }
 
+/** Heutiges Datum als YYYY-MM-DD in der lokalen Zeitzone. */
+function todayIso() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+function isOpenTask(task) {
+  return task.status === "assigned" || task.status === "in_progress";
+}
+
+/** Offene Arbeit im weiteren Sinn: alles außer erledigt und abgelehnt. */
+function isUnfinishedTask(task) {
+  return task.status !== "done" && task.status !== "rejected";
+}
+
+/** Fälligkeit als kurzer Text; erledigte Aufgaben werden nie rot markiert. */
+function dueInfo(due) {
+  if (!due) return null;
+  const target = new Date(due + "T00:00:00");
+  const base = new Date(todayIso() + "T00:00:00");
+  if (Number.isNaN(target.getTime())) return null;
+  const days = Math.round((target - base) / 86400000);
+  const dateLabel = target.toLocaleDateString("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    year: target.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+  });
+  if (days < 0) {
+    const n = Math.abs(days);
+    return { label: n === 1 ? "Gestern fällig" : "Überfällig · " + n + " Tage", cls: "due-late" };
+  }
+  if (days === 0) return { label: "Heute fällig", cls: "due-today" };
+  if (days === 1) return { label: "Morgen fällig", cls: "due-soon" };
+  if (days <= 7) return { label: "In " + days + " Tagen", cls: "due-soon" };
+  return { label: "Fällig " + dateLabel, cls: "due-date" };
+}
+
+function dueChip(task) {
+  const info = dueInfo(task.due_at);
+  if (!info) return null;
+  const closed = task.status === "done" || task.status === "rejected";
+  return el(
+    "span",
+    { class: "due-chip " + (closed ? "due-date" : info.cls), title: "Fällig am " + task.due_at },
+    info.label,
+  );
+}
+
+function labelChips(task) {
+  return (task.labels || []).map((label) =>
+    el("span", { class: "label-chip", title: "Label: " + label }, "#" + label));
+}
+
+function checklistChip(task) {
+  if (!task.checklist_total) return null;
+  const complete = task.checklist_done === task.checklist_total;
+  return el(
+    "span",
+    { class: "check-chip" + (complete ? " complete" : ""), title: "Checkliste: " + task.checklist_done + " von " + task.checklist_total },
+    "☑ " + task.checklist_done + "/" + task.checklist_total,
+  );
+}
+
+function blockedChip(task) {
+  if (!task.blocked) return null;
+  const details = (task.blockers || []).length
+    ? "Blockiert durch: " + task.blockers.map((b) => "#" + b.id + " " + b.title).join(", ")
+    : "Durch eine Aufgabe außerhalb deiner Sicht blockiert.";
+  return el("span", { class: "blocked-chip", title: details }, "Blockiert · " + task.blocked_count);
+}
+
 function toast(message, isError = false) {
   state.toast = { message, isError };
   render();
@@ -272,6 +345,10 @@ const EVENT_LABEL = {
   status: "Status geändert",
   kommentar: "kommentiert",
   bearbeitet: "bearbeitet",
+  planung: "hat die Planung geändert",
+  checkliste: "hat die Checkliste geändert",
+  blockiert_durch: "blockiert durch",
+  entblockt: "Blockierung entfernt",
 };
 
 function statusPill(status) {
@@ -565,6 +642,25 @@ async function loadBoot() {
 async function refreshTasks() {
   const data = await api("/tasks?view=all");
   state.tasks = data.tasks;
+  refreshCounts();
+}
+
+/** Zähler aus der geladenen Aufgabenliste nachziehen (Sidebar, Tabs, Übersicht). */
+function refreshCounts() {
+  const boot = state.boot;
+  if (!boot || !boot.member) return;
+  const tasks = state.tasks || [];
+  const myTeams = (boot.teams || []).map((t) => t.id);
+  const myWork = tasks.filter((t) =>
+    t.assignee_id === boot.member.id || (t.team_id !== null && myTeams.includes(t.team_id)));
+  boot.counts = {
+    badge: myWork.filter(isOpenTask).length,
+    assigned: myWork.filter(isOpenTask).length,
+    mine: tasks.filter((t) => t.creator_id === boot.member.id && t.status === "private").length,
+    waiting: tasks.filter((t) => t.status === "waiting").length,
+    done: tasks.filter((t) => t.status === "done").length,
+    overdue: tasks.filter((t) => isUnfinishedTask(t) && Boolean(t.due_at && t.due_at < todayIso())).length,
+  };
 }
 
 /** Ist die Aufgabe mir zugewiesen (Person oder meine Gruppe)? */
@@ -581,19 +677,24 @@ function filteredTasks() {
   let list = state.tasks || [];
   if (q) {
     list = list.filter((t) =>
-      (t.title + " " + t.description + " " + t.reporter + " " + t.creator + " " + (t.assignee || "")).toLowerCase().includes(q),
+      (t.title + " " + t.description + " " + t.reporter + " " + t.creator + " " + (t.assignee || "") +
+        " " + (t.labels || []).join(" ")).toLowerCase().includes(q),
     );
   }
-  const open = (t) => t.status === "assigned" || t.status === "in_progress";
+  if (state.labelFilter) {
+    list = list.filter((t) => (t.labels || []).includes(state.labelFilter));
+  }
   switch (state.filter) {
     case "assigned":
-      return list.filter((t) => open(t) && isMine(t));
+      return list.filter((t) => isOpenTask(t) && isMine(t));
     case "waiting":
       return list.filter((t) => t.status === "waiting");
     case "mine":
       return list.filter((t) => t.creator_id === boot.member?.id);
     case "done":
       return list.filter((t) => t.status === "done" || t.status === "rejected");
+    case "overdue":
+      return list.filter((t) => isUnfinishedTask(t) && Boolean(t.due_at && t.due_at < todayIso()));
     default:
       return list;
   }
@@ -819,7 +920,9 @@ function dashboardView() {
   const boot = state.boot || {};
   const c = boot.counts || {};
   const assigned = (state.tasks || [])
-    .filter((t) => (t.status === "assigned" || t.status === "in_progress") && isMine(t))
+    .filter((t) => isOpenTask(t) && isMine(t))
+    .sort((a, b) =>
+      (a.due_at || "9999-12-31").localeCompare(b.due_at || "9999-12-31") || a.id - b.id)
     .slice(0, 6);
   const waiting = (boot.is_owner || boot.is_support)
     ? (state.tasks || []).filter((t) => t.status === "waiting").slice(0, 6)
@@ -836,6 +939,31 @@ function dashboardView() {
   return el(
     "div",
     { class: "grid", style: "gap:20px" },
+    state.boot?.counts?.overdue
+      ? el(
+          "div",
+          { class: "card notice warn" },
+          el(
+            "div",
+            { class: "spread" },
+            el(
+              "div",
+              {},
+              el("b", {}, state.boot.counts.overdue + " überfällige Aufgabe" +
+                (state.boot.counts.overdue === 1 ? "" : "n")),
+              el("div", { class: "muted small" }, "Das Fälligkeitsdatum ist überschritten. Jetzt priorisieren."),
+            ),
+            el(
+              "button",
+              {
+                class: "primary",
+                onclick: async () => { state.view = "todos"; state.filter = "overdue"; await reload(); },
+              },
+              "Ansehen",
+            ),
+          ),
+        )
+      : null,
     state.boot?.update?.available
       ? el(
           "div",
@@ -1092,10 +1220,14 @@ function boardCard(task) {
     el(
       "div",
       { class: "bcard-meta" },
+      dueChip(task),
+      blockedChip(task),
+      checklistChip(task),
       el("span", { class: "mini-chip" }, task.category),
       task.priority === "hoch" || task.priority === "dringend"
         ? el("span", { class: "mini-chip prio-" + task.priority }, task.priority)
         : null,
+      ...labelChips(task),
       task.team ? el("span", { class: "mini-chip" }, task.team) : null,
       task.status === "private" ? el("span", { class: "mini-chip" }, "eigenes") : null,
       task.status === "rejected" ? el("span", { class: "mini-chip prio-dringend" }, "abgelehnt") : null,
@@ -1171,6 +1303,7 @@ async function moveTaskToColumn(task, col) {
 function todosView() {
   const filters = [
     ["assigned", "Mir zugewiesen"],
+    ["overdue", "Überfällig"],
     ["waiting", "Owner-Warteliste"],
     ["mine", "Meine eigenen"],
     ["all", "Alle sichtbaren"],
@@ -1191,6 +1324,22 @@ function todosView() {
   });
 
   const counts = state.boot?.counts || {};
+  const allLabels = [...new Set((state.tasks || []).flatMap((t) => t.labels || []))]
+    .sort((a, b) => a.localeCompare(b, "de"));
+  if (state.labelFilter && !allLabels.includes(state.labelFilter)) state.labelFilter = "";
+  const labelFilter = allLabels.length
+    ? el(
+        "select",
+        {
+          class: "todos-label",
+          "aria-label": "Nach Label filtern",
+          onchange: (ev) => { state.labelFilter = ev.target.value; render(); },
+        },
+        el("option", { value: "" }, "Alle Labels"),
+        ...allLabels.map((label) =>
+          el("option", { value: label, selected: state.labelFilter === label }, "#" + label)),
+      )
+    : null;
 
   return el(
     "div",
@@ -1212,11 +1361,12 @@ function todosView() {
             },
             label,
             id === "assigned" && counts.assigned ? el("span", { class: "badge", style: "margin-left:6px" }, counts.assigned) : null,
-                          id === "waiting" && counts.waiting ? el("span", { class: "badge badge-warn", style: "margin-left:6px" }, counts.waiting) : null,
+            id === "overdue" && counts.overdue ? el("span", { class: "badge badge-warn", style: "margin-left:6px" }, counts.overdue) : null,
+            id === "waiting" && counts.waiting ? el("span", { class: "badge badge-warn", style: "margin-left:6px" }, counts.waiting) : null,
           ),
         ),
       ),
-      search,
+      el("div", { class: "todos-tools" }, search, labelFilter),
     ),
     el(
       "div",
@@ -1261,6 +1411,10 @@ function taskRow(task) {
         { class: "meta" },
         statusPill(task.status),
         priorityPill(task.priority),
+        dueChip(task),
+        blockedChip(task),
+        checklistChip(task),
+        ...labelChips(task),
         el("span", {}, task.category),
         task.assignee ? el("span", {}, "→ " + task.assignee) : null,
         task.team ? el("span", {}, "→ " + task.team) : null,
@@ -1324,6 +1478,7 @@ function taskModal(data) {
   const isAssignee = task.assignee_id === boot.member.id;
   const isCreator = task.creator_id === boot.member.id;
   const canWork = isOwner || isAssignee || (task.team_id && boot.teams.some((t) => t.id === task.team_id));
+  const canEdit = Boolean(data.can_edit);
 
   const body = [
     el(
@@ -1331,6 +1486,9 @@ function taskModal(data) {
       { class: "inline", style: "margin-bottom:14px" },
       statusPill(task.status),
       priorityPill(task.priority),
+      dueChip(task),
+      blockedChip(task),
+      ...labelChips(task),
       el("span", { class: "chip" }, task.category),
       task.ticket ? el("span", { class: "chip" }, "Ticket: " + task.ticket) : null,
       el("span", { class: "chip" }, "von " + task.creator),
@@ -1339,6 +1497,14 @@ function taskModal(data) {
     ),
     task.description ? el("p", { style: "white-space:pre-wrap;line-height:1.55" }, task.description) : el("p", { class: "muted" }, "Keine Beschreibung."),
     task.reporter ? el("p", { class: "muted small" }, "Gemeldet von: ", el("b", {}, task.reporter)) : null,
+    task.blocked
+      ? el(
+          "div",
+          { class: "card notice warn", style: "margin-top:12px;padding:12px 14px" },
+          el("b", {}, "Blockiert. "),
+          "Diese Aufgabe kann erst erledigt werden, wenn die Aufgaben unter „Blockiert durch“ abgeschlossen sind.",
+        )
+      : null,
   ];
 
   if (isOwner) {
@@ -1379,6 +1545,229 @@ function taskModal(data) {
         ),
         el("div", { class: "muted small", style: "margin-top:8px" },
           "Zuweisen schickt die Aufgabe aus der Warteliste in die ToDo-Liste der Person oder Gruppe. Discord-Ping folgt später über den Bot."),
+      ),
+    );
+  }
+
+  // ---------- Planung ----------
+  if (canEdit) {
+    const dueInput = el("input", { type: "date", value: task.due_at || "", "aria-label": "Fälligkeitsdatum" });
+    const labelsInput = el("input", {
+      value: (task.labels || []).join(", "),
+      placeholder: "z. B. bug, backend",
+      maxlength: "180",
+      "aria-label": "Labels",
+    });
+    body.push(
+      el(
+        "div",
+        { class: "card inset", style: "margin-top:16px" },
+        el("h3", {}, "Planung"),
+        el(
+          "div",
+          { class: "grid cols-2", style: "gap:12px" },
+          field("Fällig am", dueInput),
+          field("Labels (Komma-getrennt, max. 6)", labelsInput),
+        ),
+        el("button", {
+          class: "small",
+          onclick: async (ev) => {
+            const button = ev.currentTarget;
+            button.disabled = true;
+            try {
+              await api("/tasks/" + task.id + "/plan", {
+                method: "POST",
+                body: { due_at: dueInput.value, labels: labelsInput.value.split(",") },
+              });
+              toast("Planung gespeichert.");
+              await refreshTasks();
+              await openTask(task.id);
+            } catch (err) {
+              toast(err.message, true);
+              button.disabled = false;
+            }
+          },
+        }, "Planung speichern"),
+      ),
+    );
+  }
+
+  // ---------- Checkliste ----------
+  {
+    const items = data.checklist || [];
+    const doneCount = items.filter((item) => item.done).length;
+    const percent = items.length ? Math.round((doneCount / items.length) * 100) : 0;
+    const itemList = items.length
+      ? el(
+          "div",
+          { class: "checklist" },
+          ...items.map((item) =>
+            el(
+              "div",
+              { class: "check-item" + (item.done ? " done" : "") },
+              el("input", {
+                type: "checkbox",
+                checked: item.done ? "checked" : undefined,
+                disabled: canEdit ? undefined : "disabled",
+                "aria-label": item.body,
+                onchange: async (ev) => {
+                  const box = ev.currentTarget;
+                  box.disabled = true;
+                  try {
+                    await api("/tasks/" + task.id + "/checklist/" + item.id, {
+                      method: "POST",
+                      body: { done: box.checked },
+                    });
+                    await refreshTasks();
+                    await openTask(task.id);
+                  } catch (err) {
+                    toast(err.message, true);
+                    box.disabled = false;
+                  }
+                },
+              }),
+              el("span", { class: "check-body" }, item.body),
+              canEdit
+                ? el("button", {
+                    class: "ghost small check-del",
+                    title: "Punkt löschen",
+                    onclick: async () => {
+                      try {
+                        await api("/tasks/" + task.id + "/checklist/" + item.id, { method: "DELETE" });
+                        await refreshTasks();
+                        await openTask(task.id);
+                      } catch (err) { toast(err.message, true); }
+                    },
+                  }, "✕")
+                : null,
+            ),
+          ),
+        )
+      : el("div", { class: "muted small" }, "Noch keine Punkte.");
+    const addInput = el("input", {
+      placeholder: "Neuer Punkt…",
+      maxlength: "200",
+      "aria-label": "Neuer Checklisten-Punkt",
+    });
+    const addItem = async () => {
+      if (!addInput.value.trim()) return;
+      try {
+        await api("/tasks/" + task.id + "/checklist", { method: "POST", body: { body: addInput.value } });
+        await refreshTasks();
+        await openTask(task.id);
+      } catch (err) { toast(err.message, true); }
+    };
+    addInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        addItem();
+      }
+    });
+
+    body.push(
+      el(
+        "div",
+        { class: "card inset", style: "margin-top:16px" },
+        el(
+          "div",
+          { class: "spread" },
+          el("h3", {}, "Checkliste"),
+          el("span", { class: "muted small" }, doneCount + "/" + items.length),
+        ),
+        items.length
+          ? el(
+              "div",
+              {
+                class: "check-progress",
+                role: "progressbar",
+                "aria-label": "Checkliste abgeschlossen",
+                "aria-valuemin": "0",
+                "aria-valuemax": String(items.length),
+                "aria-valuenow": String(doneCount),
+              },
+              el("div", { class: "check-progress-fill", style: "width:" + percent + "%" }),
+            )
+          : null,
+        itemList,
+        canEdit
+          ? el("div", { class: "check-add" }, addInput, el("button", { class: "small", onclick: addItem }, "Hinzufügen"))
+          : null,
+      ),
+    );
+  }
+
+  // ---------- Blockierende Abhängigkeiten ----------
+  {
+    const blockers = task.blockers || [];
+    const candidates = (state.tasks || []).filter((candidate) =>
+      candidate.id !== task.id &&
+      !blockers.some((blocker) => blocker.id === candidate.id) &&
+      candidate.status !== "done" && candidate.status !== "rejected");
+    const picker = canEdit && isUnfinishedTask(task) && candidates.length
+      ? el(
+          "select",
+          { "aria-label": "Blockierende Aufgabe wählen" },
+          el("option", { value: "" }, "— Aufgabe wählen —"),
+          ...candidates.map((candidate) =>
+            el("option", { value: String(candidate.id) }, "#" + candidate.id + " " + candidate.title)),
+        )
+      : null;
+
+    body.push(
+      el(
+        "div",
+        { class: "card inset", style: "margin-top:16px" },
+        el("h3", {}, "Blockiert durch"),
+        blockers.length
+          ? el("div", { class: "dep-list" }, ...blockers.map((blocker) =>
+              el(
+                "div",
+                { class: "dep-item" + (blocker.status === "done" || blocker.status === "rejected" ? " resolved" : "") },
+                el("span", { class: "dep-title" }, "#" + blocker.id + " " + blocker.title),
+                statusPill(blocker.status),
+                canEdit
+                  ? el("button", {
+                      class: "ghost small",
+                      title: "Blockierung entfernen",
+                      onclick: async () => {
+                        try {
+                          await api("/tasks/" + task.id + "/dependencies/" + blocker.id, { method: "DELETE" });
+                          await refreshTasks();
+                          await openTask(task.id);
+                        } catch (err) { toast(err.message, true); }
+                      },
+                    }, "✕")
+                  : null,
+              ),
+            ))
+          : el("div", { class: "muted small" }, "Nicht blockiert."),
+        task.blocked_count > blockers.length
+          ? el("div", { class: "muted small", style: "margin-top:8px" },
+              task.blocked_count + " weitere blockierende Aufgabe(n) außerhalb deiner Sicht.")
+          : null,
+        picker
+          ? el(
+              "div",
+              { class: "check-add", style: "margin-top:10px" },
+              picker,
+              el("button", {
+                class: "small",
+                onclick: async () => {
+                  if (!picker.value) return;
+                  try {
+                    await api("/tasks/" + task.id + "/dependencies", {
+                      method: "POST",
+                      body: { depends_on_id: Number(picker.value) },
+                    });
+                    await refreshTasks();
+                    await openTask(task.id);
+                  } catch (err) { toast(err.message, true); }
+                },
+              }, "Hinzufügen"),
+            )
+          : null,
+        el("div", { class: "muted small", style: "margin-top:8px" },
+          "Eine blockierte Aufgabe kann erst erledigt werden, wenn alle blockierenden Aufgaben abgeschlossen oder abgelehnt sind."),
       ),
     );
   }
@@ -1476,6 +1865,12 @@ function openCreateTask(preset = {}) {
   const description = el("textarea", { placeholder: "Details, Schritte zum Nachstellen, Links…" });
   const reporter = el("input", { placeholder: "Wer hat es gemeldet? (z. B. Member Alex)" });
   const ticket = el("input", { placeholder: "Ticket-/Anliegen-Nummer (optional)" });
+  const due = el("input", { type: "date", "aria-label": "Fälligkeitsdatum" });
+  const labels = el("input", {
+    placeholder: "z. B. bug, backend",
+    maxlength: "180",
+    "aria-label": "Labels",
+  });
   const category = el("select", {},
     ...["Allgemein", "Bug", "Feature", "Support", "Moderation", "Organisation"].map((c) => el("option", { value: c }, c)));
   const priority = el("select", {},
@@ -1511,6 +1906,10 @@ function openCreateTask(preset = {}) {
         field("Gemeldet von", reporter),
       ),
       field("Ticket-Referenz", ticket),
+      el("div", { class: "grid cols-2", style: "gap:12px" },
+        field("Fällig am (optional)", due),
+        field("Labels (Komma-getrennt, max. 6)", labels),
+      ),
       el("div", { class: "muted small" },
         "Ablauf: Meldung aufnehmen → an Owner-Warteliste → Owner leitet an Person oder Gruppe weiter, die es in ihrer ToDo-Liste sieht."),
     ],
@@ -1527,6 +1926,8 @@ function openCreateTask(preset = {}) {
             ticket: ticket.value,
             category: category.value,
             priority: priority.value,
+            due_at: due.value,
+            labels: labels.value.split(","),
           };
           const t = target.value;
           if (t === "owner") body.to_owner = true;

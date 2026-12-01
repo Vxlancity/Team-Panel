@@ -1,8 +1,9 @@
 # TeamPanel
 
 Eigenes Team-Panel für dein Team: Kanban-Board und Aufgaben mit Routing (eigene ToDos →
-Owner-Warteliste → Zuweisung an Person oder Gruppe), Teamprofile, Besprechungen und ein
-automatischer Update-Check gegen GitHub. Läuft als ein einziger **Bun**-Prozess mit SQLite
+Owner-Warteliste → Zuweisung an Person oder Gruppe), Fälligkeiten, Labels, Checklisten und
+blockierenden Abhängigkeiten, Teamprofile, Besprechungen und ein automatischer Update-Check
+gegen GitHub. Läuft als ein einziger **Bun**-Prozess mit SQLite
 (Node reicht nicht: `bun:sqlite`, `Bun.serve`, `Bun.password`) und läuft im
 Pterodactyl/FeatherPanel-Bun-Egg.
 
@@ -156,9 +157,9 @@ installiertes Panel zeigt Updates an, installiert sie aber nicht selbst.
 
 Neue Version veröffentlichen:
 
-1. `version` in `package.json` erhöhen (z. B. `0.4.0` → `0.4.1`).
+1. `version` in `package.json` erhöhen (z. B. `0.5.0` → `0.5.1`).
 2. Committen und pushen (`git push origin main`).
-3. Optional in GitHub ein Release mit Tag `v0.4.1` und Changelog anlegen – der Branch muss auf
+3. Optional in GitHub ein Release mit Tag `v0.5.1` und Changelog anlegen – der Branch muss auf
 demselben Stand sein, sonst zeigt das Panel weiter den Branch-Stand.
 
 ## Automatischer Update-Check
@@ -177,10 +178,10 @@ und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hin
 - **GitHub-Releases** (`/repos/:repo/releases`, ersatzweise Tags) liefern nur den Changelog.
   Ohne Git-Checkout wird das Release zwar als Ziel angezeigt, aber nicht automatisch installiert.
 - `GITHUB_REPO` hat Vorrang; ohne die Variable liest das Panel `origin` aus dem Git-Checkout.
-- Ein Release erstellen: in GitHub → Releases → „Draft a new release" → Tag `v0.4.1` setzen,
+- Ein Release erstellen: in GitHub → Releases → „Draft a new release" → Tag `v0.5.1` setzen,
   Changelog eintragen, veröffentlichen. Wichtig: den Branch (z. B. `main`) auf denselben Stand
   bringen, sonst bleibt die Anzeige beim Branch-Stand.
-- Beispiel: `version` auf `0.4.1` erhöhen, committen, pushen, Release mit Tag `v0.4.1` anlegen.
+- Beispiel: `version` auf `0.5.1` erhöhen, committen, pushen, Release mit Tag `v0.5.1` anlegen.
 
 **Was der Update-Knopf macht**
 
@@ -220,6 +221,27 @@ Support sichtbar), **Offen** (zugewiesen oder eigene ToDo), **In Bearbeitung** u
 muss zuerst eine Person oder Gruppe bekommen – beim Ziehen nach „Offen" öffnet sich dafür der
 Zuweisungsdialog. „+ Neue Aufgabe" legt eine Aufgabe direkt in der jeweiligen Spalte an.
 
+## Planung: Fälligkeiten, Labels, Checklisten
+
+Jede Aufgabe kann ein **Fälligkeitsdatum**, bis zu **6 Labels** und eine **Checkliste**
+tragen. Fällige und überfällige Aufgaben sind in Liste und Board farbig markiert; der Tab
+**Überfällig** in **Aufgaben** sammelt alles, dessen Datum vorbei ist, und auf der Übersicht
+erscheint ein Hinweis. Erledigte und abgelehnte Aufgaben werden nicht mehr als überfällig
+geführt – auch private ToDos und wartende Meldungen zählen mit.
+
+- **Labels** werden klein geschrieben gespeichert (Buchstaben, Zahlen, Leerzeichen, `_` und
+  `-`, max. 24 Zeichen) und lassen sich in **Aufgaben** über das Label-Feld filtern.
+- **Checklisten** zeigen ihren Fortschritt als `☑ 2/5` auf Karte und Zeile. Ein Haken setzt
+  den Punkt sofort, der Fortschrittsbalken sitzt im Aufgabendialog. Max. 50 Punkte.
+- **Blockierende Abhängigkeiten**: Eine Aufgabe kann auf andere warten (max. 10). Solange
+  eine blockierende Aufgabe nicht erledigt oder abgelehnt ist, verweigert der Server das
+  Abhaken mit einer klaren Meldung. Kreise und Selbstblockierungen werden abgelehnt.
+
+Planung, Checkliste und Abhängigkeiten dürfen Owner, Ersteller, Zugewiesene und Mitglieder
+der Zielgruppe ändern – also alle, die an der Aufgabe arbeiten. Jede Änderung steht im
+Verlauf der Aufgabe. Bestehende Datenbanken bekommen die neuen Spalten und Tabellen beim
+Start automatisch; vorhandene Aufgaben bleiben unverändert.
+
 ## Rechte & Ablauf
 
 - **Eigene ToDos**: jedes Mitglied, nur für sich sichtbar.
@@ -241,7 +263,7 @@ lädt keine Fonts von externen CDNs.
 ```
 server/db.ts        SQLite-Schema
 server/api.ts       HTTP-Endpunkte
-server/tasks.ts     Aufgabenlogik, Sichtbarkeit, Zuweisung
+server/tasks.ts     Aufgabenlogik, Sichtbarkeit, Zuweisung, Planung, Checklisten, Blocker
 server/settings.ts  Panel-Name und Ersteinrichtung
 server/discord.ts   Discord-OAuth, Guild-Prüfung, Konto-Verknüpfung
 server/update.ts    GitHub-Update-Check und Selbst-Update

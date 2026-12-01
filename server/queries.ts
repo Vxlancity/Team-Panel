@@ -29,6 +29,7 @@ export type Task = {
   assignee_id: number | null;
   team_id: number | null;
   ticket: string;
+  due_at: string | null;
   created_at: string;
   updated_at: string;
 };

@@ -1321,3 +1321,125 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
   .modal-foot button { flex: 1; }
   .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
 }
+
+/* ==========================================================================
+   Planung: Fälligkeiten, Labels, Checklisten, Blocker
+   ========================================================================== */
+
+.due-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, .03);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.due-chip.due-today { color: #fde68a; border-color: rgba(251, 191, 36, .42); background: rgba(245, 158, 11, .12); }
+.due-chip.due-soon { color: #fcd34d; border-color: rgba(251, 191, 36, .26); background: rgba(245, 158, 11, .07); }
+.due-chip.due-late { color: #fca5a5; border-color: rgba(248, 113, 113, .45); background: rgba(239, 68, 68, .12); }
+.due-chip.due-date { color: var(--muted); }
+
+.label-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(196, 181, 253, .28);
+  background: rgba(139, 92, 246, .1);
+  color: var(--violet);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.check-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: rgba(255, 255, 255, .03);
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.check-chip.complete { color: var(--accent-soft); border-color: rgba(74, 222, 128, .3); background: rgba(34, 197, 94, .1); }
+
+.blocked-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 113, 113, .45);
+  background: rgba(239, 68, 68, .12);
+  color: #fca5a5;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.todos-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.todos-label { width: auto; min-width: 150px; max-width: 190px; padding-top: 8px; padding-bottom: 8px; }
+
+.checklist { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.check-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+.check-item:hover { background: rgba(255, 255, 255, .025); border-color: #1d222b; }
+.check-item .check-body { flex: 1; min-width: 0; font-size: 12px; color: var(--text-soft); }
+.check-item.done .check-body { color: var(--subtle); text-decoration: line-through; }
+.check-del { opacity: 0; padding: 2px 6px; font-size: 11px; }
+.check-item:hover .check-del, .check-del:focus-visible { opacity: 1; }
+.check-progress {
+  height: 6px;
+  border-radius: 3px;
+  background: #05100a;
+  border: 1px solid #1d2a22;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .6);
+  overflow: hidden;
+  margin: 2px 0 6px;
+}
+.check-progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #16a34a, #4ade80);
+  transition: width .3s var(--ease);
+}
+.check-add { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.check-add input, .check-add select { flex: 1; min-width: 0; }
+
+.dep-list { display: flex; flex-direction: column; gap: 5px; }
+.dep-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid #1d222b;
+  border-radius: 8px;
+  background: #0d1014;
+}
+.dep-item.resolved { opacity: .6; }
+.dep-title { flex: 1; min-width: 0; font-size: 12px; color: var(--text-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dep-item .pill { flex: 0 0 auto; }
+
+@media (max-width: 700px) {
+  .todos-tools { width: 100%; justify-content: stretch; }
+  .todos-tools .todos-search, .todos-label { max-width: none; width: 100%; flex: 1 1 100%; }
+  .check-add { flex-wrap: wrap; }
+  .check-add input, .check-add select { flex: 1 1 100%; }
+  .check-add button { width: 100%; }
+}
