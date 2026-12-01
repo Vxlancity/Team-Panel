@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   creator_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
   assignee_id  INTEGER REFERENCES members(id) ON DELETE SET NULL,
   team_id      INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  personal     INTEGER NOT NULL DEFAULT 0,
   ticket       TEXT NOT NULL DEFAULT '',
   due_at       TEXT,
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
@@ -122,6 +123,56 @@ const taskColumns = db.query<{ name: string }, []>("PRAGMA table_info(tasks)").a
 if (!taskColumns.some((column) => column.name === "due_at")) {
   db.exec("ALTER TABLE tasks ADD COLUMN due_at TEXT");
 }
+if (!taskColumns.some((column) => column.name === "personal")) {
+  db.exec("ALTER TABLE tasks ADD COLUMN personal INTEGER NOT NULL DEFAULT 0");
+  // Alte private ToDos bleiben persönlich. Aufgaben, die als Wartelisten-Auftrag
+  // entstanden oder jemals zugewiesen wurden, gehören dagegen dem Ziel.
+  db.exec(`
+    UPDATE tasks SET personal = 1
+    WHERE EXISTS (SELECT 1 FROM events e WHERE e.task_id = tasks.id AND e.kind = 'erstellt' AND e.detail = 'private')
+      AND NOT EXISTS (
+        SELECT 1 FROM events e WHERE e.task_id = tasks.id AND (
+          e.kind = 'zugewiesen' OR e.kind = 'zurueck_in_warteliste' OR
+          (e.kind = 'status' AND e.detail = 'waiting')
+        )
+      );
+  `);
+}
+
+// Private heißt immer: kein Ziel und nur für den Ersteller. Dieser Lauf ist
+// idempotent und repariert auch Altbestände, die vor dem personal-Flag privat
+// wurden (sonst wären sie für ihren Ersteller weder bearbeitbar noch löschbar).
+db.exec(`
+  UPDATE tasks
+  SET personal = 1, assignee_id = NULL, team_id = NULL
+  WHERE status = 'private';
+`);
+
+// Auch ein früher abgeschlossenes privates ToDo bleibt persönlich. Erkannt wird
+// das an der letzten privaten Status-Transition; eine spätere Zuweisung oder
+// Rückkehr in die Warteliste gewinnt dagegen (dann gehört die Aufgabe dem Ziel).
+db.exec(`
+  UPDATE tasks SET personal = 1
+  WHERE status IN ('done', 'rejected')
+    AND assignee_id IS NULL
+    AND team_id IS NULL
+    AND EXISTS (
+      SELECT 1 FROM events e
+      WHERE e.task_id = tasks.id AND e.kind = 'status' AND e.detail = 'private'
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM events e
+      WHERE e.task_id = tasks.id
+        AND (
+          e.kind = 'zugewiesen' OR e.kind = 'zurueck_in_warteliste' OR
+          (e.kind = 'status' AND e.detail = 'waiting')
+        )
+        AND e.id > (
+          SELECT MAX(e2.id) FROM events e2
+          WHERE e2.task_id = tasks.id AND e2.kind = 'status' AND e2.detail = 'private'
+        )
+    );
+`);
 
 db.exec(`
 CREATE TABLE IF NOT EXISTS task_labels (

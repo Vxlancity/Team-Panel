@@ -658,6 +658,28 @@ function isMine(task) {
   return task.team_id !== null && task.team_id !== undefined && myTeams.includes(task.team_id);
 }
 
+/** Hat die Aufgabe ein Ziel (Person oder Gruppe)? */
+function hasTaskTarget(task) {
+  return (task.assignee_id !== null && task.assignee_id !== undefined) ||
+    (task.team_id !== null && task.team_id !== undefined);
+}
+
+/**
+ * Verschieben darf nur das Ziel: die zugewiesene Person, ein Mitglied der
+ * zugewiesenen Gruppe oder ein Owner. Private Aufgaben ohne Ziel gehören ihrem
+ * Ersteller. Wartende Aufgaben entscheidet ausschließlich der Owner.
+ */
+function canMoveTask(task) {
+  const boot = state.boot || {};
+  if (!boot.member) return false;
+  if (boot.is_owner) return true;
+  if (task.status === "waiting") return false;
+  const myTeams = (boot.teams || []).map((team) => team.id);
+  if (task.assignee_id === boot.member.id) return true;
+  if (task.team_id !== null && task.team_id !== undefined && myTeams.includes(task.team_id)) return true;
+  return !hasTaskTarget(task) && task.creator_id === boot.member.id && task.personal === 1;
+}
+
 function filteredTasks() {
   const boot = state.boot || {};
   const q = (state.search || "").trim().toLowerCase();
@@ -1194,11 +1216,15 @@ async function changeStatus(task, status, doneMessage) {
 }
 
 function boardCard(task) {
+  const movable = canMoveTask(task);
   const card = el(
     "div",
     {
-      class: "bcard",
-      draggable: "true",
+      class: "bcard" + (movable ? "" : " locked"),
+      draggable: movable ? "true" : undefined,
+      title: movable ? undefined : hasTaskTarget(task)
+        ? "Nur die zugewiesene Person oder Gruppe kann diese Aufgabe verschieben."
+        : "Diese Aufgabe kann nur ein Owner verschieben.",
       "data-id": task.id,
       role: "button",
       tabindex: "0",
@@ -1246,12 +1272,14 @@ function boardCard(task) {
     ),
   );
 
-  card.addEventListener("dragstart", (ev) => {
-    ev.dataTransfer.setData("text/plain", String(task.id));
-    ev.dataTransfer.effectAllowed = "move";
-    card.classList.add("dragging");
-  });
-  card.addEventListener("dragend", () => card.classList.remove("dragging"));
+  if (movable) {
+    card.addEventListener("dragstart", (ev) => {
+      ev.dataTransfer.setData("text/plain", String(task.id));
+      ev.dataTransfer.effectAllowed = "move";
+      card.classList.add("dragging");
+    });
+    card.addEventListener("dragend", () => card.classList.remove("dragging"));
+  }
 
   return card;
 }
@@ -1259,8 +1287,8 @@ function boardCard(task) {
 async function moveTaskToColumn(task, col) {
   if (col.statuses.includes(task.status)) return;
 
-  // Aus der Warteliste heraus braucht es ein Ziel (Person oder Gruppe).
-  if (col.id === "open" && task.status === "waiting") {
+  // Wartende Aufgaben gehören dem Owner: erst zuweisen, dann verschieben.
+  if (task.status === "waiting") {
     if (!(state.boot && state.boot.is_owner)) {
       toast("Nur Owner können Aufgaben aus der Warteliste zuweisen.", true);
       return;
@@ -1269,10 +1297,25 @@ async function moveTaskToColumn(task, col) {
     openTask(task.id);
     return;
   }
+  if (!canMoveTask(task)) {
+    toast(
+      hasTaskTarget(task)
+        ? "Nur die zugewiesene Person oder Gruppe kann diese Aufgabe verschieben."
+        : "Diese Aufgabe kann nur ein Owner verschieben.",
+      true,
+    );
+    return;
+  }
+  if (col.id === "inbox" && !(state.boot && state.boot.is_owner)) {
+    toast("Nur Owner können Aufgaben in die Warteliste legen.", true);
+    return;
+  }
 
   let status;
   if (col.id === "inbox") status = "waiting";
-  else if (col.id === "open") status = task.assignee_id || task.team_id ? "assigned" : "private";
+  else if (col.id === "open") {
+    status = task.assignee_id || task.team_id ? "assigned" : task.personal === 1 ? "private" : "waiting";
+  }
   else if (col.id === "progress") status = "in_progress";
   else status = "done";
 
@@ -1484,10 +1527,9 @@ function taskModal(data) {
   const isOwner = boot.is_owner;
   const members = boot.members || [];
   const teams = boot.all_teams || [];
-  const isAssignee = task.assignee_id === boot.member.id;
-  const isCreator = task.creator_id === boot.member.id;
-  const canWork = isOwner || isAssignee || (task.team_id && boot.teams.some((t) => t.id === task.team_id));
+  const canWork = Boolean(data.can_work);
   const canEdit = Boolean(data.can_edit);
+  const canDelete = Boolean(data.can_delete);
 
   const body = [
     el(
@@ -1506,6 +1548,12 @@ function taskModal(data) {
     ),
     task.description ? el("p", { style: "white-space:pre-wrap;line-height:1.55" }, task.description) : el("p", { class: "muted" }, "Keine Beschreibung."),
     task.reporter ? el("p", { class: "muted small" }, "Gemeldet von: ", el("b", {}, task.reporter)) : null,
+    !canWork && !canEdit && !isOwner && task.status !== "waiting"
+      ? el("div", { class: "muted small", style: "margin-bottom:12px" },
+          hasTaskTarget(task)
+            ? "Diese Aufgabe ist einer anderen Person oder Gruppe zugewiesen. Nur das Ziel kann sie bearbeiten."
+            : "Diese Aufgabe wurde abgeschlossen. Nur Owner können sie wieder öffnen.")
+      : null,
     task.blocked
       ? el(
           "div",
@@ -1827,7 +1875,10 @@ function taskModal(data) {
   }
   if (canWork && (task.status === "done" || task.status === "rejected")) {
     foot.push(el("button", {
-      onclick: () => changeStatus(task, task.assignee_id || task.team_id ? "assigned" : "private"),
+      onclick: () => changeStatus(
+        task,
+        task.assignee_id || task.team_id ? "assigned" : task.personal === 1 ? "private" : "waiting",
+      ),
     }, "Wieder öffnen"));
   }
   if (isOwner && task.status !== "waiting") {
@@ -1880,7 +1931,7 @@ function taskModal(data) {
     ),
   );
 
-  if (isCreator || isOwner) {
+  if (canDelete) {
     foot.push(el("button", {
       class: "danger",
       onclick: async () => {
@@ -1980,8 +2031,12 @@ function openCreateTask(preset = {}) {
           try {
             const created = await api("/tasks", { method: "POST", body });
             // Spalten-Vorgabe (z. B. "In Bearbeitung") direkt anwenden. Ein Fehler
-            // dabei darf das Anlegen nicht wiederholen lassen.
-            if (preset.after && created && created.task) {
+            // dabei darf das Anlegen nicht wiederholen lassen. Eine Zuweisung an
+            // Person/Gruppe wird nie automatisch erledigt; nur eine private ToDo
+            // darf direkt in "Abgeschlossen" starten. Die Warteliste bleibt waiting.
+            const mayUseAfter = preset.after && t !== "owner" &&
+              (preset.after !== "done" || t === "self");
+            if (mayUseAfter && created && created.task) {
               try {
                 await api("/tasks/" + created.task.id + "/status", {
                   method: "POST",

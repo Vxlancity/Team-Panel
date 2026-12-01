@@ -88,6 +88,7 @@ export type ApiTask = {
   assignee: string | null;
   team_id: number | null;
   team: string | null;
+  personal: number;
   due_at: string | null;
   labels: string[];
   checklist_done: number;
@@ -149,12 +150,38 @@ export function replaceLabels(taskId: number, labels: string[]) {
   })();
 }
 
-/** Wer darf Planung, Checkliste und Abhängigkeiten einer Aufgabe ändern? */
+/** Wer darf Planung, Checkliste und Abhängigkeiten ändern? */
 export function canEditTask(task: Task, memberId: number): boolean {
   if (isOwner(memberId)) return true;
-  if (task.creator_id === memberId) return true;
   if (task.assignee_id === memberId) return true;
-  return task.team_id !== null && memberTeamIds(memberId).includes(task.team_id);
+  if (task.team_id !== null && memberTeamIds(memberId).includes(task.team_id)) return true;
+  // Persönliche ToDos und offene Wartelisten-Anfragen darf der Ersteller
+  // bearbeiten. Ein vom Owner abgeschlossener Auftrag ohne Ziel gehört ihm nicht.
+  return task.assignee_id === null && task.team_id === null && task.creator_id === memberId &&
+    (task.personal === 1 || task.status === "waiting");
+}
+
+/** Wer darf den Status einer Aufgabe ändern (daran arbeiten)? */
+export function canWorkTask(task: Task, memberId: number): boolean {
+  if (isOwner(memberId)) return true;
+  if (task.assignee_id === memberId) return true;
+  if (task.team_id !== null && memberTeamIds(memberId).includes(task.team_id)) return true;
+  // Nur echte persönliche ToDos gehören ihrem Ersteller. Eine wartende Meldung
+  // oder ein abgeschlossener Auftrag ohne Ziel gehört den Ownern.
+  return task.assignee_id === null && task.team_id === null &&
+    task.creator_id === memberId && task.personal === 1;
+}
+
+/** Wer darf Stammdaten einer noch nicht zugewiesenen eigenen Aufgabe ändern? */
+export function canEditInfoTask(task: Task, memberId: number): boolean {
+  if (isOwner(memberId)) return true;
+  if (task.assignee_id !== null || task.team_id !== null) return false;
+  return task.creator_id === memberId && canEditTask(task, memberId);
+}
+
+/** Wer darf eine Aufgabe dauerhaft löschen? Zielgruppen bearbeiten, löschen aber nicht. */
+export function canDeleteTask(task: Task, memberId: number): boolean {
+  return canEditInfoTask(task, memberId);
 }
 
 function blockerTasks(taskId: number): Task[] {
@@ -195,6 +222,7 @@ export function decorate(task: Task, viewerId?: number): ApiTask {
     assignee: task.assignee_id ? memberName(task.assignee_id) : null,
     team_id: task.team_id,
     team: task.team_id ? teamName(task.team_id) : null,
+    personal: task.personal,
     due_at: task.due_at ?? null,
     labels: db.query<{ label: string }, [number]>(
       "SELECT label FROM task_labels WHERE task_id = ? ORDER BY label",
@@ -226,13 +254,13 @@ export function assign(task: Task, actorId: number, target: { memberId?: number;
   if (!isOwner(actorId)) throw new HttpError(403, "Nur Owner koennen Aufgaben zuweisen.");
   if (target.memberId) {
     if (!q.memberById.get(target.memberId)) throw new HttpError(400, "Mitglied nicht gefunden.");
-    db.query("UPDATE tasks SET assignee_id = ?, team_id = NULL, status = 'assigned' WHERE id = ?")
+    db.query("UPDATE tasks SET assignee_id = ?, team_id = NULL, status = 'assigned', personal = 0 WHERE id = ?")
       .run(target.memberId, task.id);
     logEvent(task.id, actorId, "zugewiesen", `an ${memberName(target.memberId)}`);
   } else if (target.teamId) {
     const team = db.query<{ id: number }, [number]>("SELECT id FROM teams WHERE id = ?").get(target.teamId);
     if (!team) throw new HttpError(400, "Gruppe nicht gefunden.");
-    db.query("UPDATE tasks SET team_id = ?, assignee_id = NULL, status = 'assigned' WHERE id = ?")
+    db.query("UPDATE tasks SET team_id = ?, assignee_id = NULL, status = 'assigned', personal = 0 WHERE id = ?")
       .run(target.teamId, task.id);
     logEvent(task.id, actorId, "zugewiesen", `an Gruppe ${teamName(target.teamId)}`);
   } else {
@@ -243,7 +271,7 @@ export function assign(task: Task, actorId: number, target: { memberId?: number;
 /** Owner schickt eine wartende Aufgabe zurueck in die eigene Warteliste-Kette. */
 export function release(task: Task, actorId: number, note = "") {
   if (!isOwner(actorId)) throw new HttpError(403, "Nur Owner koennen Aufgaben verschieben.");
-  db.query("UPDATE tasks SET status = 'waiting', assignee_id = NULL, team_id = NULL WHERE id = ?").run(task.id);
+  db.query("UPDATE tasks SET status = 'waiting', assignee_id = NULL, team_id = NULL, personal = 0 WHERE id = ?").run(task.id);
   logEvent(task.id, actorId, "zurueck_in_warteliste", note);
 }
 
@@ -254,6 +282,11 @@ export function setStatus(task: Task, actorId: number, status: string) {
   const isAssignee = task.assignee_id === actorId;
   const inTeam = task.team_id !== null && memberTeamIds(actorId).includes(task.team_id);
   const isCreator = task.creator_id === actorId;
+  const hasTarget = task.assignee_id !== null || task.team_id !== null;
+  // Nach der Zuweisung darf nur noch das Ziel (Person oder Gruppe) den Status
+  // ändern. Der Ersteller verliert dieses Recht bewusst – sonst könnte er eine
+  // fremde Aufgabe wieder öffnen oder abhaken.
+  const mayWork = canWorkTask(task, actorId);
 
   // Was im Eingang liegt, entscheidet der Owner – auch der Ersteller nicht.
   if (task.status === "waiting" && !owner) {
@@ -270,21 +303,23 @@ export function setStatus(task: Task, actorId: number, status: string) {
       throw new HttpError(403, "Nur Owner koennen Aufgaben in die Warteliste legen oder zuweisen.");
     }
   }
-  // "private" entfernt die Aufgabe aus der Team-Sicht – das darf nur der Ersteller.
-  if (status === "private" && !(isCreator || owner)) {
-    throw new HttpError(403, "Nur der Ersteller kann eine Aufgabe privat stellen.");
+  // "private" entfernt die Aufgabe aus der Team-Sicht – das darf nur der
+  // Ersteller einer noch nicht zugewiesenen Aufgabe (oder ein Owner).
+  if (status === "private" && !(owner || (!hasTarget && isCreator && task.personal === 1))) {
+    throw new HttpError(403, "Nur der Ersteller einer persönlichen Aufgabe kann sie privat stellen.");
   }
   // Zugewiesen heisst immer "hat ein Ziel" – sonst steht eine Aufgabe in der
   // Liste, die niemandem gehoert.
   if (status === "assigned" && !task.assignee_id && task.team_id === null) {
     throw new HttpError(400, "Zum Zuweisen fehlt ein Ziel. Bitte eine Person oder Gruppe wählen.");
   }
-  // Ersteller duerfen ihre eigene Aufgabe abschliessen, auch wenn sie privat ist.
+  // Private Aufgaben ohne Ziel darf der Ersteller abschliessen. Sobald ein Ziel
+  // existiert, arbeitet nur dieses Ziel an der Aufgabe.
   if (
     (status === "in_progress" || status === "done" || status === "rejected") &&
-    !(owner || isAssignee || inTeam || isCreator)
+    !mayWork
   ) {
-    throw new HttpError(403, "Diese Aufgabe gehoert dir nicht.");
+    throw new HttpError(403, "Nur die zugewiesene Person oder Gruppe kann diese Aufgabe bearbeiten.");
   }
   if (task.status === "private" && !(isCreator || owner) && !isAssignee) {
     throw new HttpError(403, "Kein Zugriff.");
@@ -312,7 +347,9 @@ export function setStatus(task: Task, actorId: number, status: string) {
   // Wartend heisst immer "ohne Ziel" – sonst bleibt eine Zuweisung haengen,
   // die im Eingang niemand mehr sieht (gleiche Invariante wie assign()/release()).
   if (status === "waiting") {
-    db.query("UPDATE tasks SET status = ?, assignee_id = NULL, team_id = NULL WHERE id = ?").run(status, task.id);
+    db.query("UPDATE tasks SET status = ?, assignee_id = NULL, team_id = NULL, personal = 0 WHERE id = ?").run(status, task.id);
+  } else if (status === "private") {
+    db.query("UPDATE tasks SET status = ?, assignee_id = NULL, team_id = NULL, personal = 1 WHERE id = ?").run(status, task.id);
   } else {
     db.query("UPDATE tasks SET status = ? WHERE id = ?").run(status, task.id);
   }

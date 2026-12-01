@@ -216,10 +216,16 @@ Release, das nur als Tag existiert, installiert das Panel also nicht automatisch
 
 Das Board zeigt die Aufgaben in vier Spalten: **Eingang** (Owner-Warteliste, nur für Owner und
 Support sichtbar), **Offen** (zugewiesen oder eigene ToDo), **In Bearbeitung** und
-**Abgeschlossen**. Karten lassen sich per Drag & Drop verschieben; die Rechte prüft der Server
-(Zugewiesene, Teammitglieder und Owner dürfen den Status ändern). Eine Karte aus dem Eingang
-muss zuerst eine Person oder Gruppe bekommen – beim Ziehen nach „Offen" öffnet sich dafür der
-Zuweisungsdialog. „+ Neue Aufgabe" legt eine Aufgabe direkt in der jeweiligen Spalte an.
+**Abgeschlossen**. Karten lassen sich per Drag & Drop verschieben; die Rechte prüft der Server.
+Verschieben darf nur das Ziel (die zugewiesene Person oder ein Mitglied der Zielgruppe) und der
+Owner; persönliche ToDos ohne Ziel gehören ihrem Ersteller. Eine erledigte Aufgabe kann nur das
+zuständige Ziel, ein Owner oder der Ersteller einer persönlichen ToDo wieder öffnen – nicht der
+bloße Ersteller einer Wartelisten-Meldung.
+Eine Karte aus dem Eingang muss zuerst eine Person oder Gruppe bekommen – beim Ziehen öffnet sich
+dafür der Zuweisungsdialog, und eine Zuweisung startet immer als **Zugewiesen**, nie als erledigt.
+„+ Neue Aufgabe“ gibt es in allen Spalten: In **Abgeschlossen** entsteht damit eine private,
+bereits erledigte ToDo; sobald eine Person oder Gruppe als Ziel gewählt wird, startet sie als
+**Zugewiesen** und nie direkt als erledigt.
 
 ## Planung: Fälligkeiten, Labels, Checklisten
 
@@ -238,18 +244,29 @@ geführt – auch private ToDos und wartende Meldungen zählen mit.
   eine blockierende Aufgabe nicht erledigt oder abgelehnt ist, verweigert der Server das
   Abhaken mit einer klaren Meldung. Kreise und Selbstblockierungen werden abgelehnt.
 
-Planung, Checkliste und Abhängigkeiten dürfen Owner, Ersteller, Zugewiesene und Mitglieder
-der Zielgruppe ändern – also alle, die an der Aufgabe arbeiten. Fälligkeit, Labels und
+Planung, Checkliste und Abhängigkeiten dürfen Owner, die zugewiesene Person und Mitglieder der
+Zielgruppe ändern; persönliche ToDos ohne Ziel und wartende Meldungen darf ihr Ersteller bearbeiten.
+Nach einer Zuweisung verliert der Ersteller dieses Recht, sofern er nicht selbst zum Ziel gehört.
+Fälligkeit, Labels und
 Blockierungen sowie neue oder gelöschte Checklisten-Punkte stehen im Verlauf der Aufgabe;
 das Abhaken eines Punktes nicht. Bestehende Datenbanken bekommen die neuen Spalten und
-Tabellen beim Start automatisch; vorhandene Aufgaben bleiben unverändert.
+Tabellen beim Start automatisch; vorhandene Aufgaben bleiben inhaltlich unverändert, private
+ToDos werden als persönlich markiert.
 
 ## Rechte & Ablauf
 
 - **Eigene ToDos**: jedes Mitglied, nur für sich sichtbar.
 - **Owner-Warteliste**: sichtbar für Owner (und Supporter), landet dort über „An die Owner-Warteliste".
-- **Zuweisung**: nur Owner, an eine Person oder eine Gruppe → Aufgabe erscheint in deren ToDo-Liste.
-- **Erledigen/In Arbeit**: Zugewiesene Person, Mitglieder der Zielgruppe oder Owner.
+- **Zuweisung**: nur Owner, an eine Person oder eine Gruppe → Aufgabe erscheint als **Zugewiesen**
+  in deren ToDo-Liste; eine Team-Zuweisung ist nie sofort erledigt.
+- **Erledigen/In Arbeit/Verschieben**: zugewiesene Person, Mitglieder der Zielgruppe oder Owner.
+  Persönliche ToDos ohne Ziel darf ihr Ersteller bearbeiten; wartende Meldungen nur der Owner.
+- **Erledigte Aufgabe wieder öffnen**: das zuständige Ziel, ein Owner oder der Ersteller einer
+  persönlichen ToDo. Der Ersteller einer Wartelisten-Meldung kann sie nach dem Abschluss nicht
+  wieder auf „In Arbeit“ setzen.
+- **Löschen**: Owner, außerdem der Ersteller einer persönlichen ToDo oder einer noch offenen
+  Wartelisten-Meldung. Nach dem Abschluss einer Wartelisten-Meldung löschen nur noch Owner;
+  Zielgruppen bearbeiten Aufgaben, löschen sie aber nicht.
 - Status, Kommentare und Planungsänderungen werden im Verlauf der Aufgabe protokolliert.
 - Owner = Leitung der Gruppe „Owner". Teamleitung einer anderen Gruppe gibt keine Owner-Rechte.
 

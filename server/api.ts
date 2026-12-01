@@ -11,7 +11,8 @@ import {
   takeOAuthState,
 } from "./discord.ts";
 import {
-  addChecklistItem, addComment, addDependency, assign, canEditTask, canSee, checklistItems,
+  addChecklistItem, addComment, addDependency, assign, canDeleteTask, canEditInfoTask, canEditTask,
+  canSee, canWorkTask, checklistItems,
   countsFor, decorate, deleteChecklistItem, getTask, HttpError, isOpen, isSupport, isUnfinished,
   isValidDueDate,
   normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
@@ -392,8 +393,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
 
     const res = db.query(`
-      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id, assignee_id, team_id, ticket, due_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id, assignee_id, team_id, personal, ticket, due_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         title,
         str(b.description),
@@ -404,6 +405,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         me.id,
         assigneeId,
         teamId,
+        status === "private" ? 1 : 0,
         str(b.ticket).trim(),
         due || null,
       );
@@ -438,6 +440,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         checklist: checklistItems(task.id),
         is_owner: owner,
         can_edit: canEditTask(task, me.id),
+        can_work: canWorkTask(task, me.id),
+        can_delete: canDeleteTask(task, me.id),
       });
     }
 
@@ -540,8 +544,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
 
     if (parts.length === 2 && method === "PATCH") {
       const b = await body(req);
-      const isCreator = task.creator_id === me.id;
-      if (!(isCreator || owner)) return json({ error: "Kein Zugriff." }, 403);
+      if (!canEditInfoTask(task, me.id)) return json({ error: "Kein Zugriff." }, 403);
       const fields: string[] = [];
       const values: (string | number)[] = [];
       for (const key of ["title", "description", "reporter", "category", "priority", "ticket"] as const) {
@@ -559,7 +562,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
 
     if (parts.length === 2 && method === "DELETE") {
-      if (!(task.creator_id === me.id || owner)) return json({ error: "Kein Zugriff." }, 403);
+      if (!canDeleteTask(task, me.id)) return json({ error: "Kein Zugriff." }, 403);
       db.query("DELETE FROM tasks WHERE id = ?").run(id);
       return json({ ok: true });
     }

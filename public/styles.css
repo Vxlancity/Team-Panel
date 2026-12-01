@@ -1444,3 +1444,7 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
   .check-add input, .check-add select { flex: 1 1 100%; }
   .check-add button { width: 100%; }
 }
+
+/* Karten, die nicht dem eigenen Bereich gehören, lassen sich nicht ziehen. */
+.bcard.locked { cursor: default; }
+.bcard.locked:hover { transform: none; }
