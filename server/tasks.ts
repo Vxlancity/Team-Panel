@@ -58,11 +58,10 @@ export type TaskCounts = {
 };
 
 /** Zähler für Sidebar, Tabs und Übersicht – eine Quelle für Server und UI. */
-export function countsFor(tasks: Task[], memberId: number): TaskCounts {
+export function countsFor(tasks: Task[], memberId: number, today = todayIso()): TaskCounts {
   const teams = memberTeamIds(memberId);
   const myWork = tasks.filter((task) =>
     task.assignee_id === memberId || (task.team_id !== null && teams.includes(task.team_id)));
-  const today = todayIso();
   const open = myWork.filter(isOpen).length;
   return {
     badge: open,
@@ -298,11 +297,15 @@ export function setStatus(task: Task, actorId: number, status: string) {
     ).get(task.id);
     if (blocker) {
       const maySee = canSee(blocker, actorId);
+      const mayFix = canEditTask(task, actorId);
       throw new HttpError(
         409,
         maySee
           ? `Blockiert durch #${blocker.id} „${blocker.title}“ – zuerst diese Aufgabe abschließen.`
-          : `Blockiert durch #${blocker.id} – die Aufgabe liegt außerhalb deiner Sicht. Bitte an die Owner wenden.`,
+          : `Blockiert durch #${blocker.id} – die Aufgabe liegt außerhalb deiner Sicht. ` +
+            (mayFix
+              ? "Du kannst die Blockierung im Aufgabendialog entfernen."
+              : "Bitte an die Owner wenden."),
       );
     }
   }

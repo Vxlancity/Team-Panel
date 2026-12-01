@@ -56,6 +56,12 @@ function redirect(location: string, cookies: string[] = []): Response {
   return new Response(null, { status: 302, headers });
 }
 
+/** Tag aus dem Browser, damit Zähler und Listen denselben „heute“-Begriff nutzen. */
+function requestToday(req: Request): string {
+  const value = new URL(req.url).searchParams.get("today") || "";
+  return isValidDueDate(value) ? value : todayIso();
+}
+
 export async function handleApi(req: Request, path: string): Promise<Response> {
   const method = req.method;
   const parts = path.replace(/^\/api\/?/, "").split("/").filter(Boolean);
@@ -261,6 +267,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   // ---------- Übersicht ----------
   if (parts[0] === "bootstrap" && method === "GET") {
     const owner = isOwner(me.id);
+    const today = requestToday(req);
     const all = db.query<Task, []>("SELECT * FROM tasks").all();
     const visible = all.filter((t) => canSee(t, me.id));
     const update = getUpdateState();
@@ -285,7 +292,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       teams: q.memberTeams.all(me.id),
       members: q.allMembers.all(),
       all_teams: q.allTeams.all(),
-      counts: countsFor(visible, me.id),
+      counts: countsFor(visible, me.id, today),
     });
   }
 
@@ -311,10 +318,11 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   if (parts[0] === "tasks" && parts.length === 1 && method === "GET") {
     const url = new URL(req.url);
     const view = url.searchParams.get("view") ?? "all";
+    const today = requestToday(req);
     const myTeams = memberTeamIds(me.id);
     const all = db.query<Task, []>("SELECT * FROM tasks ORDER BY updated_at DESC").all();
     const visible = all.filter((t) => canSee(t, me.id));
-    const counts = countsFor(visible, me.id);
+    const counts = countsFor(visible, me.id, today);
     let list = visible;
     if (view === "assigned") {
       list = list
@@ -327,8 +335,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     } else if (view === "done") {
       list = list.filter((t) => t.status === "done" || t.status === "rejected");
     } else if (view === "overdue") {
-      const today = todayIso();
-      list = list.filter((t) => Boolean(t.due_at && t.due_at < today && isUnfinished(t)));
+      list = list
+        .filter((t) => Boolean(t.due_at && t.due_at < today && isUnfinished(t)))
+        .sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)) || a.id - b.id);
     }
     const search = (url.searchParams.get("q") ?? "").toLowerCase();
     if (search) {

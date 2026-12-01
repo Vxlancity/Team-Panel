@@ -288,11 +288,16 @@ function dueChip(task) {
   const info = dueInfo(task.due_at);
   if (!info) return null;
   const closed = task.status === "done" || task.status === "rejected";
-  return el(
-    "span",
-    { class: "due-chip " + (closed ? "due-date" : info.cls), title: "Fällig am " + task.due_at },
-    info.label,
-  );
+  if (closed) {
+    const target = new Date(task.due_at + "T00:00:00");
+    const label = target.toLocaleDateString("de-DE", {
+      day: "2-digit",
+      month: "2-digit",
+      year: target.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
+    });
+    return el("span", { class: "due-chip due-date", title: "Fällig am " + task.due_at }, "Fällig " + label);
+  }
+  return el("span", { class: "due-chip " + info.cls, title: "Fällig am " + task.due_at }, info.label);
 }
 
 function labelChips(task) {
@@ -635,12 +640,12 @@ async function loadBoot() {
     return;
   }
   state.me = data.member;
-  state.boot = await api("/bootstrap");
+  state.boot = await api("/bootstrap?today=" + todayIso());
 }
 
 /** Laedt alle sichtbaren Aufgaben; Liste und Board filtern clientseitig. */
 async function refreshTasks() {
-  const data = await api("/tasks?view=all");
+  const data = await api("/tasks?view=all&today=" + todayIso());
   state.tasks = data.tasks;
   if (state.boot && data.counts) state.boot.counts = data.counts;
 }
@@ -676,7 +681,9 @@ function filteredTasks() {
     case "done":
       return list.filter((t) => t.status === "done" || t.status === "rejected");
     case "overdue":
-      return list.filter((t) => isUnfinishedTask(t) && Boolean(t.due_at && t.due_at < todayIso()));
+      return list
+        .filter((t) => isUnfinishedTask(t) && Boolean(t.due_at && t.due_at < todayIso()))
+        .sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)) || a.id - b.id);
     default:
       return list;
   }
@@ -1441,13 +1448,14 @@ async function closeModal() {
   render();
 }
 
-async function openTask(id, keepPosition = false) {
+async function openTask(id, keepPosition = false, focusKey = null) {
   // Bei Aktionen im Dialog (Haken, Checkliste, Blocker) Scrollposition und
   // Fokus retten – sonst springt der lange Dialog nach jeder Änderung nach oben.
   const bodyBefore = keepPosition ? document.querySelector(".modal .modal-body") : null;
   const scrollTop = bodyBefore ? bodyBefore.scrollTop : 0;
   const active = keepPosition ? document.activeElement : null;
   const focusLabel = active && active.getAttribute ? active.getAttribute("aria-label") : null;
+  const activeKey = active && active.getAttribute ? active.getAttribute("data-focus-key") : null;
   try {
     const data = await api("/tasks/" + id);
     state.modal = () => taskModal(data);
@@ -1455,7 +1463,11 @@ async function openTask(id, keepPosition = false) {
     if (keepPosition) {
       const bodyAfter = document.querySelector(".modal .modal-body");
       if (bodyAfter) bodyAfter.scrollTop = scrollTop;
-      if (focusLabel) {
+      const wantedKey = focusKey || activeKey;
+      if (wantedKey) {
+        const target = document.querySelector('.modal [data-focus-key="' + CSS.escape(String(wantedKey)) + '"]');
+        if (target) target.focus({ preventScroll: true });
+      } else if (focusLabel) {
         const target = [...document.querySelectorAll(".modal [aria-label]")]
           .find((node) => node.getAttribute("aria-label") === focusLabel);
         if (target) target.focus({ preventScroll: true });
@@ -1607,6 +1619,7 @@ function taskModal(data) {
                 checked: item.done ? "checked" : undefined,
                 disabled: canEdit ? undefined : "disabled",
                 "aria-label": item.body,
+                "data-focus-key": "check-" + item.id,
                 onchange: async (ev) => {
                   const box = ev.currentTarget;
                   box.disabled = true;
@@ -1616,7 +1629,7 @@ function taskModal(data) {
                       body: { done: box.checked },
                     });
                     await refreshTasks();
-                    await openTask(task.id, true);
+                    await openTask(task.id, true, "check-" + item.id);
                   } catch (err) {
                     toast(err.message, true);
                     box.checked = Boolean(item.done);
@@ -1634,7 +1647,7 @@ function taskModal(data) {
                       try {
                         await api("/tasks/" + task.id + "/checklist/" + item.id, { method: "DELETE" });
                         await refreshTasks();
-                        await openTask(task.id, true);
+                        await openTask(task.id, true, "check-new");
                       } catch (err) { toast(err.message, true); }
                     },
                   }, "✕")
@@ -1647,13 +1660,14 @@ function taskModal(data) {
       placeholder: "Neuer Punkt…",
       maxlength: "200",
       "aria-label": "Neuer Checklisten-Punkt",
+      "data-focus-key": "check-new",
     });
     const addItem = async () => {
       if (!addInput.value.trim()) return;
       try {
         await api("/tasks/" + task.id + "/checklist", { method: "POST", body: { body: addInput.value } });
         await refreshTasks();
-        await openTask(task.id, true);
+        await openTask(task.id, true, "check-new");
       } catch (err) { toast(err.message, true); }
     };
     addInput.addEventListener("keydown", (ev) => {
