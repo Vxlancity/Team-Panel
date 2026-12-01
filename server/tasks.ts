@@ -400,7 +400,8 @@ export function addDependency(task: Task, actorId: number, dependsOnId: number) 
     throw new HttpError(400, "Diese Aufgabe ist bereits abgeschlossen und blockiert nichts mehr.");
   }
   const existing = db.query<{ n: number }, [number]>(
-    "SELECT COUNT(*) AS n FROM task_dependencies WHERE task_id = ?",
+    `SELECT COUNT(*) AS n FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_id
+     WHERE d.task_id = ? AND t.status NOT IN ('done','rejected')`,
   ).get(task.id)?.n ?? 0;
   if (existing >= 10) throw new HttpError(400, "Höchstens 10 blockierende Aufgaben.");
 

@@ -230,7 +230,8 @@ erscheint ein Hinweis. Erledigte und abgelehnte Aufgaben werden nicht mehr als �
 geführt – auch private ToDos und wartende Meldungen zählen mit.
 
 - **Labels** werden klein geschrieben gespeichert (Buchstaben, Zahlen, Leerzeichen, `_` und
-  `-`, max. 24 Zeichen) und lassen sich in **Aufgaben** über das Label-Feld filtern.
+  `-`, max. 24 Zeichen; ein führendes `#` wird ignoriert) und lassen sich in **Aufgaben**
+  über das Label-Feld filtern.
 - **Checklisten** zeigen ihren Fortschritt als `☑ 2/5` auf Karte und Zeile. Ein Haken setzt
   den Punkt sofort, der Fortschrittsbalken sitzt im Aufgabendialog. Max. 50 Punkte.
 - **Blockierende Abhängigkeiten**: Eine Aufgabe kann auf andere warten (max. 10). Solange

@@ -1580,6 +1580,7 @@ function taskModal(data) {
         ),
         el("button", {
           class: "small",
+          "data-focus-key": "plan-save",
           onclick: async (ev) => {
             const button = ev.currentTarget;
             button.disabled = true;
@@ -1590,7 +1591,7 @@ function taskModal(data) {
               });
               toast("Planung gespeichert.");
               await refreshTasks();
-              await openTask(task.id, true);
+              await openTask(task.id, true, "plan-save");
             } catch (err) {
               toast(err.message, true);
               button.disabled = false;
@@ -1713,11 +1714,13 @@ function taskModal(data) {
   {
     const blockers = task.blockers || [];
     const hiddenBlockers = task.hidden_blockers || [];
+    const hasOpenBlockers = blockers.some((blocker) =>
+      blocker.status !== "done" && blocker.status !== "rejected") || hiddenBlockers.length > 0;
     const removeBlocker = async (blockerId) => {
       try {
         await api("/tasks/" + task.id + "/dependencies/" + blockerId, { method: "DELETE" });
         await refreshTasks();
-        await openTask(task.id, true);
+        await openTask(task.id, true, "dep-add");
       } catch (err) { toast(err.message, true); }
     };
     const candidates = (state.tasks || []).filter((candidate) =>
@@ -1781,6 +1784,10 @@ function taskModal(data) {
           ? el("div", { class: "muted small", style: "margin-top:8px" },
               "Diese Blockierung liegt außerhalb deiner Sicht. Als Bearbeiter kannst du sie hier entfernen.")
           : null,
+        (task.status === "done" || task.status === "rejected") && hasOpenBlockers
+          ? el("div", { class: "muted small", style: "margin-top:8px" },
+              "Die Aufgabe ist bereits abgeschlossen. Diese Blockierungen greifen erst, wenn sie wieder geöffnet wird.")
+          : null,
         picker
           ? el(
               "div",
@@ -1788,6 +1795,7 @@ function taskModal(data) {
               picker,
               el("button", {
                 class: "small",
+                "data-focus-key": "dep-add",
                 onclick: async () => {
                   if (!picker.value) return;
                   try {
@@ -1796,7 +1804,7 @@ function taskModal(data) {
                       body: { depends_on_id: Number(picker.value) },
                     });
                     await refreshTasks();
-                    await openTask(task.id, true);
+                    await openTask(task.id, true, "dep-add");
                   } catch (err) { toast(err.message, true); }
                 },
               }, "Hinzufügen"),
