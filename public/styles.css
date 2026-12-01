@@ -1403,7 +1403,8 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
 .check-item:hover { background: rgba(255, 255, 255, .025); border-color: #1d222b; }
 .check-item .check-body { flex: 1; min-width: 0; font-size: 12px; color: var(--text-soft); }
 .check-item.done .check-body { color: var(--subtle); text-decoration: line-through; }
-.check-del { opacity: 0; padding: 2px 6px; font-size: 11px; }
+.check-del { opacity: .5; padding: 2px 6px; font-size: 11px; }
+@media (hover: none) { .check-del { opacity: .8; } }
 .check-item:hover .check-del, .check-del:focus-visible { opacity: 1; }
 .check-progress {
   height: 6px;

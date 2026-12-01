@@ -12,7 +12,8 @@ import {
 } from "./discord.ts";
 import {
   addChecklistItem, addComment, addDependency, assign, canEditTask, canSee, checklistItems,
-  decorate, deleteChecklistItem, getTask, HttpError, isOpen, isSupport, isUnfinished, isValidDueDate,
+  countsFor, decorate, deleteChecklistItem, getTask, HttpError, isOpen, isSupport, isUnfinished,
+  isValidDueDate,
   normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
 } from "./tasks.ts";
 import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState } from "./update.ts";
@@ -260,15 +261,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   // ---------- Übersicht ----------
   if (parts[0] === "bootstrap" && method === "GET") {
     const owner = isOwner(me.id);
-    const myTeams = memberTeamIds(me.id);
     const all = db.query<Task, []>("SELECT * FROM tasks").all();
     const visible = all.filter((t) => canSee(t, me.id));
-    const assigned = visible.filter(
-      (t) => t.assignee_id === me.id || (t.team_id !== null && myTeams.includes(t.team_id)),
-    );
-    const badge = assigned.filter(isOpen).length;
-    const today = todayIso();
-    const overdue = visible.filter((t) => Boolean(t.due_at && t.due_at < today && isUnfinished(t))).length;
     const update = getUpdateState();
     return json({
       member: me,
@@ -291,14 +285,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       teams: q.memberTeams.all(me.id),
       members: q.allMembers.all(),
       all_teams: q.allTeams.all(),
-      counts: {
-        badge,
-        assigned: assigned.filter(isOpen).length,
-        mine: visible.filter((t) => t.creator_id === me.id && t.status === "private").length,
-        waiting: visible.filter((t) => t.status === "waiting").length,
-        done: visible.filter((t) => t.status === "done").length,
-        overdue,
-      },
+      counts: countsFor(visible, me.id),
     });
   }
 
@@ -326,7 +313,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const view = url.searchParams.get("view") ?? "all";
     const myTeams = memberTeamIds(me.id);
     const all = db.query<Task, []>("SELECT * FROM tasks ORDER BY updated_at DESC").all();
-    let list = all.filter((t) => canSee(t, me.id));
+    const visible = all.filter((t) => canSee(t, me.id));
+    const counts = countsFor(visible, me.id);
+    let list = visible;
     if (view === "assigned") {
       list = list
         .filter((t) => t.assignee_id === me.id || (t.team_id !== null && myTeams.includes(t.team_id)))
@@ -348,7 +337,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
           t.reporter.toLowerCase().includes(search),
       );
     }
-    return json({ tasks: list.map((task) => decorate(task, me.id)) });
+    return json({ tasks: list.map((task) => decorate(task, me.id)), counts });
   }
 
   if (parts[0] === "tasks" && parts.length === 1 && method === "POST") {

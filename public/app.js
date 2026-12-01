@@ -642,25 +642,7 @@ async function loadBoot() {
 async function refreshTasks() {
   const data = await api("/tasks?view=all");
   state.tasks = data.tasks;
-  refreshCounts();
-}
-
-/** Zähler aus der geladenen Aufgabenliste nachziehen (Sidebar, Tabs, Übersicht). */
-function refreshCounts() {
-  const boot = state.boot;
-  if (!boot || !boot.member) return;
-  const tasks = state.tasks || [];
-  const myTeams = (boot.teams || []).map((t) => t.id);
-  const myWork = tasks.filter((t) =>
-    t.assignee_id === boot.member.id || (t.team_id !== null && myTeams.includes(t.team_id)));
-  boot.counts = {
-    badge: myWork.filter(isOpenTask).length,
-    assigned: myWork.filter(isOpenTask).length,
-    mine: tasks.filter((t) => t.creator_id === boot.member.id && t.status === "private").length,
-    waiting: tasks.filter((t) => t.status === "waiting").length,
-    done: tasks.filter((t) => t.status === "done").length,
-    overdue: tasks.filter((t) => isUnfinishedTask(t) && Boolean(t.due_at && t.due_at < todayIso())).length,
-  };
+  if (state.boot && data.counts) state.boot.counts = data.counts;
 }
 
 /** Ist die Aufgabe mir zugewiesen (Person oder meine Gruppe)? */
@@ -1197,7 +1179,7 @@ async function changeStatus(task, status, doneMessage) {
   try {
     await api("/tasks/" + task.id + "/status", { method: "POST", body: { status } });
     await refreshTasks();
-    await openTask(task.id);
+    await openTask(task.id, true);
     if (doneMessage) toast(doneMessage);
   } catch (err) {
     toast(err.message, true);
@@ -1459,11 +1441,26 @@ async function closeModal() {
   render();
 }
 
-async function openTask(id) {
+async function openTask(id, keepPosition = false) {
+  // Bei Aktionen im Dialog (Haken, Checkliste, Blocker) Scrollposition und
+  // Fokus retten – sonst springt der lange Dialog nach jeder Änderung nach oben.
+  const bodyBefore = keepPosition ? document.querySelector(".modal .modal-body") : null;
+  const scrollTop = bodyBefore ? bodyBefore.scrollTop : 0;
+  const active = keepPosition ? document.activeElement : null;
+  const focusLabel = active && active.getAttribute ? active.getAttribute("aria-label") : null;
   try {
     const data = await api("/tasks/" + id);
     state.modal = () => taskModal(data);
     render();
+    if (keepPosition) {
+      const bodyAfter = document.querySelector(".modal .modal-body");
+      if (bodyAfter) bodyAfter.scrollTop = scrollTop;
+      if (focusLabel) {
+        const target = [...document.querySelectorAll(".modal [aria-label]")]
+          .find((node) => node.getAttribute("aria-label") === focusLabel);
+        if (target) target.focus({ preventScroll: true });
+      }
+    }
   } catch (err) {
     toast(err.message, true);
   }
@@ -1538,7 +1535,7 @@ function taskModal(data) {
                 });
                 toast("Weitergeleitet.");
                 await refreshTasks();
-                await openTask(task.id);
+                await openTask(task.id, true);
               } catch (err) { toast(err.message, true); }
             },
           }, "Zuweisen"),
@@ -1581,7 +1578,7 @@ function taskModal(data) {
               });
               toast("Planung gespeichert.");
               await refreshTasks();
-              await openTask(task.id);
+              await openTask(task.id, true);
             } catch (err) {
               toast(err.message, true);
               button.disabled = false;
@@ -1619,9 +1616,10 @@ function taskModal(data) {
                       body: { done: box.checked },
                     });
                     await refreshTasks();
-                    await openTask(task.id);
+                    await openTask(task.id, true);
                   } catch (err) {
                     toast(err.message, true);
+                    box.checked = Boolean(item.done);
                     box.disabled = false;
                   }
                 },
@@ -1631,11 +1629,12 @@ function taskModal(data) {
                 ? el("button", {
                     class: "ghost small check-del",
                     title: "Punkt löschen",
+                    "aria-label": "Punkt löschen: " + item.body,
                     onclick: async () => {
                       try {
                         await api("/tasks/" + task.id + "/checklist/" + item.id, { method: "DELETE" });
                         await refreshTasks();
-                        await openTask(task.id);
+                        await openTask(task.id, true);
                       } catch (err) { toast(err.message, true); }
                     },
                   }, "✕")
@@ -1654,7 +1653,7 @@ function taskModal(data) {
       try {
         await api("/tasks/" + task.id + "/checklist", { method: "POST", body: { body: addInput.value } });
         await refreshTasks();
-        await openTask(task.id);
+        await openTask(task.id, true);
       } catch (err) { toast(err.message, true); }
     };
     addInput.addEventListener("keydown", (ev) => {
@@ -1699,6 +1698,14 @@ function taskModal(data) {
   // ---------- Blockierende Abhängigkeiten ----------
   {
     const blockers = task.blockers || [];
+    const hiddenBlockers = task.hidden_blockers || [];
+    const removeBlocker = async (blockerId) => {
+      try {
+        await api("/tasks/" + task.id + "/dependencies/" + blockerId, { method: "DELETE" });
+        await refreshTasks();
+        await openTask(task.id, true);
+      } catch (err) { toast(err.message, true); }
+    };
     const candidates = (state.tasks || []).filter((candidate) =>
       candidate.id !== task.id &&
       !blockers.some((blocker) => blocker.id === candidate.id) &&
@@ -1718,32 +1725,47 @@ function taskModal(data) {
         "div",
         { class: "card inset", style: "margin-top:16px" },
         el("h3", {}, "Blockiert durch"),
-        blockers.length
-          ? el("div", { class: "dep-list" }, ...blockers.map((blocker) =>
-              el(
-                "div",
-                { class: "dep-item" + (blocker.status === "done" || blocker.status === "rejected" ? " resolved" : "") },
-                el("span", { class: "dep-title" }, "#" + blocker.id + " " + blocker.title),
-                statusPill(blocker.status),
-                canEdit
-                  ? el("button", {
-                      class: "ghost small",
-                      title: "Blockierung entfernen",
-                      onclick: async () => {
-                        try {
-                          await api("/tasks/" + task.id + "/dependencies/" + blocker.id, { method: "DELETE" });
-                          await refreshTasks();
-                          await openTask(task.id);
-                        } catch (err) { toast(err.message, true); }
-                      },
-                    }, "✕")
-                  : null,
+        blockers.length || hiddenBlockers.length
+          ? el(
+              "div",
+              { class: "dep-list" },
+              ...blockers.map((blocker) =>
+                el(
+                  "div",
+                  { class: "dep-item" + (blocker.status === "done" || blocker.status === "rejected" ? " resolved" : "") },
+                  el("span", { class: "dep-title" }, "#" + blocker.id + " " + blocker.title),
+                  statusPill(blocker.status),
+                  canEdit
+                    ? el("button", {
+                        class: "ghost small",
+                        title: "Blockierung entfernen",
+                        "aria-label": "Blockierung entfernen: #" + blocker.id,
+                        onclick: () => removeBlocker(blocker.id),
+                      }, "✕")
+                    : null,
+                ),
               ),
-            ))
+              ...hiddenBlockers.map((blocker) =>
+                el(
+                  "div",
+                  { class: "dep-item" },
+                  el("span", { class: "dep-title" }, "Aufgabe #" + blocker.id + " · außerhalb deiner Sicht"),
+                  el("span", { class: "pill waiting" }, "blockiert"),
+                  canEdit
+                    ? el("button", {
+                        class: "ghost small",
+                        title: "Blockierung entfernen",
+                        "aria-label": "Blockierung entfernen: #" + blocker.id,
+                        onclick: () => removeBlocker(blocker.id),
+                      }, "✕")
+                    : null,
+                ),
+              ),
+            )
           : el("div", { class: "muted small" }, "Nicht blockiert."),
-        task.blocked_count > blockers.length
+        hiddenBlockers.length
           ? el("div", { class: "muted small", style: "margin-top:8px" },
-              task.blocked_count + " weitere blockierende Aufgabe(n) außerhalb deiner Sicht.")
+              "Diese Blockierung liegt außerhalb deiner Sicht. Als Bearbeiter kannst du sie hier entfernen.")
           : null,
         picker
           ? el(
@@ -1760,7 +1782,7 @@ function taskModal(data) {
                       body: { depends_on_id: Number(picker.value) },
                     });
                     await refreshTasks();
-                    await openTask(task.id);
+                    await openTask(task.id, true);
                   } catch (err) { toast(err.message, true); }
                 },
               }, "Hinzufügen"),
@@ -1828,7 +1850,7 @@ function taskModal(data) {
             try {
               await api("/tasks/" + task.id + "/comments", { method: "POST", body: { body: commentBox.value } });
               await refreshTasks();
-              await openTask(task.id);
+              await openTask(task.id, true);
             } catch (err) { toast(err.message, true); }
           },
         }, "Kommentar senden"),

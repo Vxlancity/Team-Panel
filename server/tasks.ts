@@ -48,6 +48,32 @@ export function isUnfinished(task: Task): boolean {
   return task.status !== "done" && task.status !== "rejected";
 }
 
+export type TaskCounts = {
+  badge: number;
+  assigned: number;
+  mine: number;
+  waiting: number;
+  done: number;
+  overdue: number;
+};
+
+/** Zähler für Sidebar, Tabs und Übersicht – eine Quelle für Server und UI. */
+export function countsFor(tasks: Task[], memberId: number): TaskCounts {
+  const teams = memberTeamIds(memberId);
+  const myWork = tasks.filter((task) =>
+    task.assignee_id === memberId || (task.team_id !== null && teams.includes(task.team_id)));
+  const today = todayIso();
+  const open = myWork.filter(isOpen).length;
+  return {
+    badge: open,
+    assigned: open,
+    mine: tasks.filter((task) => task.creator_id === memberId && task.status === "private").length,
+    waiting: tasks.filter((task) => task.status === "waiting").length,
+    done: tasks.filter((task) => task.status === "done").length,
+    overdue: tasks.filter((task) => Boolean(task.due_at && task.due_at < today && isUnfinished(task))).length,
+  };
+}
+
 export type ApiTask = {
   id: number;
   title: string;
@@ -70,6 +96,7 @@ export type ApiTask = {
   blocked: boolean;
   blocked_count: number;
   blockers: { id: number; title: string; status: string }[];
+  hidden_blockers: { id: number; status: string }[];
   created_at: string;
   updated_at: string;
   comment_count: number;
@@ -101,7 +128,7 @@ export function normalizeLabels(input: unknown): string[] {
   const labels: string[] = [];
   for (const item of raw) {
     if (typeof item !== "string") continue;
-    const label = item.trim().replace(/\s+/g, " ").toLowerCase();
+    const label = item.trim().replace(/^#\s*/, "").replace(/\s+/g, " ").toLowerCase();
     if (!label) continue;
     if (label.length > 24) throw new HttpError(400, "Ein Label darf höchstens 24 Zeichen haben.");
     if (!/^[\p{L}\p{N}][\p{L}\p{N} _-]*$/u.test(label)) {
@@ -153,6 +180,7 @@ export function decorate(task: Task, viewerId?: number): ApiTask {
   const visibleBlockers = viewerId === undefined
     ? allBlockers
     : allBlockers.filter((blocker) => canSee(blocker, viewerId));
+  const visibleIds = new Set(visibleBlockers.map((blocker) => blocker.id));
   return {
     id: task.id,
     title: task.title,
@@ -181,6 +209,9 @@ export function decorate(task: Task, viewerId?: number): ApiTask {
       title: blocker.title,
       status: blocker.status,
     })),
+    hidden_blockers: allBlockers
+      .filter((blocker) => isBlocking(blocker) && !visibleIds.has(blocker.id))
+      .map((blocker) => ({ id: blocker.id, status: blocker.status })),
     created_at: task.created_at,
     updated_at: task.updated_at,
     comment_count: comments?.n ?? 0,
@@ -261,14 +292,17 @@ export function setStatus(task: Task, actorId: number, status: string) {
   }
   // Blockierende Aufgaben muessen zuerst abgeschlossen werden.
   if (status === "done") {
-    const blocker = db.query<{ id: number; title: string }, [number]>(
-      `SELECT t.id, t.title FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_id
+    const blocker = db.query<Task, [number]>(
+      `SELECT t.* FROM task_dependencies d JOIN tasks t ON t.id = d.depends_on_id
        WHERE d.task_id = ? AND t.status NOT IN ('done','rejected') ORDER BY t.id LIMIT 1`,
     ).get(task.id);
     if (blocker) {
+      const maySee = canSee(blocker, actorId);
       throw new HttpError(
         409,
-        `Blockiert durch #${blocker.id} „${blocker.title}“ – zuerst diese Aufgabe abschließen.`,
+        maySee
+          ? `Blockiert durch #${blocker.id} „${blocker.title}“ – zuerst diese Aufgabe abschließen.`
+          : `Blockiert durch #${blocker.id} – die Aufgabe liegt außerhalb deiner Sicht. Bitte an die Owner wenden.`,
       );
     }
   }
@@ -386,7 +420,8 @@ export function addDependency(task: Task, actorId: number, dependsOnId: number) 
   const res = db.query("INSERT OR IGNORE INTO task_dependencies (task_id, depends_on_id) VALUES (?, ?)")
     .run(task.id, dependsOnId);
   if (res.changes) {
-    logEvent(task.id, actorId, "blockiert_durch", `#${blocker.id} ${blocker.title}`.slice(0, 200));
+    // Nur die ID protokollieren: Wer die Aufgabe sieht, muss den Blocker nicht sehen dürfen.
+    logEvent(task.id, actorId, "blockiert_durch", `#${blocker.id}`);
   }
 }
 

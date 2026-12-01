@@ -238,9 +238,10 @@ geführt – auch private ToDos und wartende Meldungen zählen mit.
   Abhaken mit einer klaren Meldung. Kreise und Selbstblockierungen werden abgelehnt.
 
 Planung, Checkliste und Abhängigkeiten dürfen Owner, Ersteller, Zugewiesene und Mitglieder
-der Zielgruppe ändern – also alle, die an der Aufgabe arbeiten. Jede Änderung steht im
-Verlauf der Aufgabe. Bestehende Datenbanken bekommen die neuen Spalten und Tabellen beim
-Start automatisch; vorhandene Aufgaben bleiben unverändert.
+der Zielgruppe ändern – also alle, die an der Aufgabe arbeiten. Fälligkeit, Labels und
+Blockierungen sowie neue oder gelöschte Checklisten-Punkte stehen im Verlauf der Aufgabe;
+das Abhaken eines Punktes nicht. Bestehende Datenbanken bekommen die neuen Spalten und
+Tabellen beim Start automatisch; vorhandene Aufgaben bleiben unverändert.
 
 ## Rechte & Ablauf
 
@@ -248,7 +249,7 @@ Start automatisch; vorhandene Aufgaben bleiben unverändert.
 - **Owner-Warteliste**: sichtbar für Owner (und Supporter), landet dort über „An die Owner-Warteliste".
 - **Zuweisung**: nur Owner, an eine Person oder eine Gruppe → Aufgabe erscheint in deren ToDo-Liste.
 - **Erledigen/In Arbeit**: Zugewiesene Person, Mitglieder der Zielgruppe oder Owner.
-- Jede Änderung wird im Verlauf der Aufgabe protokolliert.
+- Status, Kommentare und Planungsänderungen werden im Verlauf der Aufgabe protokolliert.
 - Owner = Leitung der Gruppe „Owner". Teamleitung einer anderen Gruppe gibt keine Owner-Rechte.
 
 ## Design
