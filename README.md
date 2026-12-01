@@ -102,11 +102,11 @@ damit enthalten. Wichtig, weil die Datei alle Aufgaben, Mitglieder und Protokoll
 
 ## Repository
 
-Upstream ist **https://github.com/Vxlancity/Team-Panel**. Der Projektordner ist ein
-Git-Checkout mit `origin` und einem ersten Commit; fehlt nur noch der Push:
+Upstream ist **https://github.com/Vxlancity/Team-Panel**. Der Branch `main` ist gepusht und
+lässt sich direkt klonen:
 
 ```bash
-git push -u origin main
+git clone https://github.com/Vxlancity/Team-Panel.git
 ```
 
 Damit der Update-Knopf funktioniert, muss der Server im Egg **als Git-Checkout** laufen
@@ -116,7 +116,7 @@ installiertes Panel zeigt Updates an, installiert sie aber nicht selbst.
 Neue Version veröffentlichen:
 
 1. `version` in `package.json` erhöhen (z. B. `0.3.0` → `0.3.1`).
-2. Committen und pushen.
+2. Committen und pushen (`git push origin main`).
 3. Optional in GitHub ein Release mit Tag `v0.3.1` und Changelog anlegen – der Branch muss auf
 demselben Stand sein, sonst zeigt das Panel weiter den Branch-Stand.
 
@@ -145,7 +145,7 @@ und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hin
 
 1. Prüft, ob der Ordner ein Git-Checkout ist und ob es lokale Änderungen an versionierten
    Dateien gibt (dann Abbruch, damit nichts überschrieben wird). Ungetrackte Dateien wie
-   `bun.lock` stören nicht.
+   die lokale `.env` stören nicht.
 2. Holt die Änderungen und bricht ab, wenn bereits alles aktuell ist (dann kein Backup).
 3. Sichert die Datenbank mit `VACUUM INTO` nach `data/backups/panel-<Zeitstempel>.db`.
    Das ist ein konsistenter Snapshot inklusive aller noch im WAL liegenden Daten – eine
