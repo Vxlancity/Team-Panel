@@ -14,6 +14,8 @@ const state = {
   meetingsData: [],
   update: null,
   updateLog: [],
+  auth: null,
+  settings: null,
 };
 
 /* ---------------- Helpers ---------------- */
@@ -187,6 +189,26 @@ const PIXEL_ICONS = {
     "..#..#..",
     "...##...",
   ],
+  settings: [
+    "..####..",
+    ".#....#.",
+    "#..##..#",
+    "#.####.#",
+    "#.####.#",
+    "#..##..#",
+    ".#....#.",
+    "..####..",
+  ],
+  discord: [
+    "........",
+    ".##..##.",
+    "########",
+    "########",
+    "########",
+    ".######.",
+    "..#..#..",
+    "........",
+  ],
 };
 
 function pixelIcon(name) {
@@ -272,96 +294,256 @@ function loginPoint(icon, text) {
   );
 }
 
-function renderLogin() {
-  const usernameInput = el("input", { name: "username", autocomplete: "username", required: "required", autofocus: "autofocus" });
-  const passwordInput = el("input", { name: "password", type: "password", autocomplete: "current-password", required: "required" });
-  app.replaceChildren(
+async function loadAuthConfig() {
+  try {
+    const res = await fetch("/api/auth/config", { credentials: "same-origin" });
+    if (!res.ok) throw new Error();
+    state.auth = await res.json();
+  } catch {
+    state.auth = null;
+  }
+}
+
+const AUTH_FLASH = {
+  "setup-required": ["Bitte schließe zuerst die Einrichtung ab.", true],
+  "login-required": ["Bitte melde dich zuerst an.", true],
+  "discord-disabled": ["Discord-Login ist nicht konfiguriert.", true],
+  denied: ["Discord-Anmeldung abgebrochen.", true],
+  state: ["Die Discord-Anmeldung ist abgelaufen. Bitte erneut versuchen.", true],
+  "not_in_guild": ["Dein Discord-Konto ist nicht auf dem freigegebenen Server.", true],
+  "link_session": ["Die Verknüpfung gehört zu einer anderen Sitzung. Bitte erneut anmelden.", true],
+  "already_linked": ["Dieses Discord-Konto ist bereits mit einem anderen Mitglied verknüpft.", true],
+  token: ["Discord hat die Anmeldung nicht bestätigt. Bitte erneut versuchen.", true],
+  user: ["Das Discord-Profil konnte nicht geladen werden.", true],
+  guilds: ["Die Discord-Serverliste konnte nicht geladen werden.", true],
+  create: ["Das Discord-Konto konnte nicht angelegt werden.", true],
+  error: ["Die Discord-Anmeldung ist fehlgeschlagen.", true],
+  discord_linked: ["Discord erfolgreich verknüpft.", false],
+};
+
+function authBrand(panel) {
+  return el(
+    "div",
+    { class: "brand" },
+    el("div", { class: "brand-mark", "aria-hidden": "true" }),
     el(
       "div",
-      { class: "login-wrap" },
-      el(
-        "div",
-        { class: "login-shell" },
-        el(
-          "section",
-          { class: "login-hero" },
-          el("div", { class: "eyebrow" }, el("span", { class: "live-dot" }), "SELF-HOSTED · TEAM PANEL"),
-          el(
-            "h1",
-            { class: "login-title" },
-            "Dein Team. ",
-            el("span", { class: "accent" }, "Alles im Blick."),
-          ),
-          el(
-            "p",
-            { class: "login-lead" },
-            "Aufgaben, Gruppen und Besprechungen – ein Login für alles, was euer Team bewegt.",
-          ),
-          el(
-            "ul",
-            { class: "login-points" },
-            loginPoint("todos", "Eigene To-dos und Owner-Warteliste"),
-            loginPoint("board", "Kanban-Board mit Drag & Drop"),
-            loginPoint("update", "Update-Check direkt im Panel"),
-          ),
-        ),
-        el(
-          "form",
-          {
-            class: "login-card",
-            onsubmit: async (ev) => {
-              ev.preventDefault();
-              const form = ev.currentTarget;
-              const button = form.querySelector("button");
-              button.disabled = true;
-              try {
-                const member = await api("/login", {
-                  method: "POST",
-                  body: {
-                    username: form.username.value,
-                    password: form.password.value,
-                  },
-                });
-                state.me = member;
-                await loadBoot();
-                state.view = "dashboard";
-                await refreshTasks();
-                render();
-              } catch (err) {
-                toast(err.message, true);
-                button.disabled = false;
-              }
-            },
-          },
-          el(
-            "div",
-            { class: "brand" },
-            el("div", { class: "brand-mark", "aria-hidden": "true" }),
-            el(
-              "div",
-              {},
-              el("div", { class: "brand-name" }, "TeamPanel"),
-              el("div", { class: "brand-sub" }, "Team-Organisation & Aufgaben"),
-            ),
-          ),
-          el("p", { class: "login-sub" }, "Melde dich an, um Aufgaben, Gruppen und Besprechungen zu verwalten."),
-          field("Benutzername", usernameInput),
-          field("Passwort", passwordInput),
-          el("button", { class: "primary", type: "submit" }, "Anmelden"),
-          el(
-            "div",
-            { class: "hero-hint" },
-            "Nur für Team-Mitglieder. Demo-Zugänge: ",
-            el("b", {}, "owner / changeme123"),
-            ", ",
-            el("b", {}, "support / support123"),
-            ", ",
-            el("b", {}, "dev / dev12345"),
-          ),
-        ),
-      ),
+      {},
+      el("div", { class: "brand-name", title: panel }, panel),
+      el("div", { class: "brand-sub" }, "Team-Organisation & Aufgaben"),
     ),
   );
+}
+
+function authShell(card) {
+  return el(
+    "div",
+    { class: "login-wrap" },
+    el(
+      "div",
+      { class: "login-shell" },
+      el(
+        "section",
+        { class: "login-hero" },
+        el("div", { class: "eyebrow" }, el("span", { class: "live-dot" }), "SELF-HOSTED · TEAM PANEL"),
+        el(
+          "h1",
+          { class: "login-title" },
+          "Dein Team. ",
+          el("span", { class: "accent" }, "Alles im Blick."),
+        ),
+        el(
+          "p",
+          { class: "login-lead" },
+          "Aufgaben, Gruppen und Besprechungen – ein Login für alles, was euer Team bewegt.",
+        ),
+        el(
+          "ul",
+          { class: "login-points" },
+          loginPoint("todos", "Eigene To-dos und Owner-Warteliste"),
+          loginPoint("board", "Kanban-Board mit Drag & Drop"),
+          loginPoint("update", "Update-Check direkt im Panel"),
+        ),
+      ),
+      card,
+    ),
+  );
+}
+
+function renderLogin() {
+  if (state.auth?.setup_needed) return renderSetup();
+  const discordEnabled = Boolean(state.auth?.discord?.enabled);
+  const passwordLogin = state.auth?.password_login !== false;
+  const panel = state.auth?.panel_name || "TeamPanel";
+
+  const usernameInput = el("input", {
+    name: "username",
+    autocomplete: "username",
+    required: "required",
+    autofocus: passwordLogin ? "autofocus" : undefined,
+  });
+  const passwordInput = el("input", {
+    name: "password", type: "password", autocomplete: "current-password", required: "required",
+  });
+
+  const form = passwordLogin
+    ? el(
+        "form",
+        {
+          onsubmit: async (ev) => {
+            ev.preventDefault();
+            const formEl = ev.currentTarget;
+            const button = formEl.querySelector("button");
+            button.disabled = true;
+            try {
+              const member = await api("/login", {
+                method: "POST",
+                body: { username: formEl.username.value, password: formEl.password.value },
+              });
+              state.me = member;
+              if (state.auth) state.auth.setup_needed = false;
+              await loadBoot();
+              state.view = "dashboard";
+              await refreshTasks();
+              render();
+            } catch (err) {
+              toast(err.message, true);
+              button.disabled = false;
+            }
+          },
+        },
+        field("Benutzername", usernameInput),
+        field("Passwort", passwordInput),
+        el("button", { class: "primary", type: "submit" }, "Anmelden"),
+      )
+    : null;
+
+  const card = el(
+    "div",
+    { class: "login-card" },
+    authBrand(panel),
+    el(
+      "p",
+      { class: "login-sub" },
+      discordEnabled
+        ? "Melde dich mit Discord an. Der Zugang ist auf Mitglieder des freigegebenen Servers begrenzt."
+        : "Melde dich an, um Aufgaben, Gruppen und Besprechungen zu verwalten.",
+    ),
+    discordEnabled
+      ? el(
+          "button",
+          {
+            class: "primary discord-login",
+            type: "button",
+            onclick: () => { location.href = "/api/auth/discord"; },
+          },
+          pixelIcon("discord"),
+          "Mit Discord anmelden",
+        )
+      : null,
+    discordEnabled && passwordLogin
+      ? el("div", { class: "login-divider" }, el("span", {}, "oder lokal anmelden"))
+      : null,
+    form,
+    el(
+      "div",
+      { class: "hero-hint" },
+      discordEnabled
+        ? "Beim ersten Discord-Login entsteht ein Panel-Konto. Owner-Rechte werden über DISCORD_OWNER_ID vergeben."
+        : "Nur für Teammitglieder. Die Ersteinrichtung legt den Owner fest.",
+    ),
+  );
+
+  app.replaceChildren(authShell(card));
+  if (state.toast) app.append(toastNode());
+}
+
+function renderSetup() {
+  const panel = state.auth?.panel_name || "Team";
+  const panelInput = el("input", {
+    name: "panel_name", maxlength: "60", required: "required", value: panel, autofocus: "autofocus",
+  });
+  const displayInput = el("input", {
+    name: "display_name", maxlength: "40", required: "required", autocomplete: "name",
+  });
+  const usernameInput = el("input", {
+    name: "username", autocomplete: "username", required: "required",
+  });
+  const passwordInput = el("input", {
+    name: "password", type: "password", autocomplete: "new-password", required: "required", minlength: "8",
+  });
+  const confirmInput = el("input", {
+    name: "password_confirm", type: "password", autocomplete: "new-password", required: "required", minlength: "8",
+  });
+
+  const form = el(
+    "form",
+    {
+      class: "login-card setup-card",
+      onsubmit: async (ev) => {
+        ev.preventDefault();
+        const formEl = ev.currentTarget;
+        if (formEl.password.value !== formEl.password_confirm.value) {
+          toast("Die Passwörter stimmen nicht überein.", true);
+          return;
+        }
+        const button = formEl.querySelector("button");
+        button.disabled = true;
+        try {
+          const created = await api("/setup", {
+            method: "POST",
+            body: {
+              panel_name: formEl.panel_name.value,
+              display_name: formEl.display_name.value,
+              username: formEl.username.value,
+              password: formEl.password.value,
+              password_confirm: formEl.password_confirm.value,
+            },
+          });
+          state.me = created;
+          if (state.auth) {
+            state.auth.setup_needed = false;
+            state.auth.panel_name = created.panel_name;
+          }
+          await loadBoot();
+          await refreshTasks();
+          if (state.auth?.discord?.enabled) {
+            state.view = "settings";
+            await loadSettings();
+            toast("Panel eingerichtet. Verknüpfe jetzt dein Discord-Konto.");
+          } else {
+            state.view = "dashboard";
+            toast("Panel eingerichtet.");
+          }
+        } catch (err) {
+          toast(err.message, true);
+          button.disabled = false;
+        }
+      },
+    },
+    authBrand(panel),
+    el("h2", { class: "setup-title" }, "Panel einrichten"),
+    el(
+      "p",
+      { class: "login-sub" },
+      "Lege den Panel-Namen und den ersten Owner fest. Dieses Konto hat alle Rechte.",
+    ),
+    field("Panel-Name", panelInput),
+    field("Dein Anzeigename", displayInput),
+    field("Benutzername", usernameInput),
+    field("Passwort", passwordInput),
+    field("Passwort wiederholen", confirmInput),
+    el("button", { class: "primary", type: "submit" }, "Panel einrichten"),
+    el(
+      "div",
+      { class: "hero-hint" },
+      state.auth?.discord?.enabled
+        ? "Discord-Login ist aktiv. Nach der Einrichtung kannst du dein Konto in den Einstellungen verknüpfen."
+        : "Den Panel-Namen kannst du später in den Einstellungen ändern.",
+    ),
+  );
+
+  app.replaceChildren(authShell(form));
   if (state.toast) app.append(toastNode());
 }
 
@@ -439,7 +621,9 @@ async function loadMeetings() {
   state.meetingsData = data.meetings;
 }
 
-
+async function loadSettings() {
+  state.settings = await api("/settings");
+}
 
 async function loadUpdate() {
   try {
@@ -482,6 +666,7 @@ const NAV = [
   { id: "teams", icon: "teams", label: "Teamprofile" },
   { id: "meetings", icon: "meetings", label: "Besprechungen" },
   { id: "members", icon: "members", label: "Mitglieder" },
+  { id: "settings", icon: "settings", label: "Einstellungen", ownerOnly: true },
   { id: "update", icon: "update", label: "Update", ownerOnly: true },
 ];
 
@@ -498,7 +683,7 @@ function sidebar() {
       el(
         "div",
         {},
-        el("div", { class: "brand-name" }, "TeamPanel"),
+        el("div", { class: "brand-name", title: boot?.panel_name || "TeamPanel" }, boot?.panel_name || "TeamPanel"),
         el("div", { class: "brand-sub" }, boot?.member?.display_name || ""),
       ),
     ),
@@ -515,6 +700,7 @@ function sidebar() {
             if (item.id === "teams") { await loadTeams(); render(); }
             if (item.id === "meetings") { await loadMeetings(); render(); }
             if (item.id === "members") { await loadMembers(); render(); }
+            if (item.id === "settings") { await loadSettings(); render(); }
             if (item.id === "update") { await loadUpdate(); render(); }
           },
         },
@@ -549,6 +735,7 @@ function sidebar() {
             await api("/logout", { method: "POST" });
             state.me = null;
             state.boot = null;
+            await loadAuthConfig();
             renderLogin();
           },
         },
@@ -565,6 +752,7 @@ const VIEW_EYEBROW = {
   teams: "TEAMPANEL · GRUPPEN",
   meetings: "TEAMPANEL · BESPRECHUNGEN",
   members: "TEAMPANEL · MITGLIEDER",
+  settings: "TEAMPANEL · EINSTELLUNGEN",
   update: "TEAMPANEL · SYSTEM",
 };
 
@@ -600,6 +788,7 @@ function render() {
     teams: "Teamprofile",
     meetings: "Besprechungen",
     members: "Mitglieder",
+    settings: "Einstellungen",
     update: "Panel-Update",
   }[view];
 
@@ -618,6 +807,7 @@ function viewContent() {
     case "teams": return teamsView();
     case "meetings": return meetingsView();
     case "members": return membersView();
+    case "settings": return settingsView();
     case "update": return updatesView();
     default: return el("div");
   }
@@ -1456,7 +1646,21 @@ async function openMemberProfile(id) {
         el("h3", { style: "margin-top:16px" }, "Erledigt (" + done.length + ")"),
         done.length ? el("div", { class: "list" }, ...done.slice(0, 8).map(taskRow)) : el("div", { class: "muted small" }, "Noch nichts erledigt."),
       ],
-      [el("button", { class: "ghost", onclick: closeModal }, "Schließen")],
+      [
+        state.boot?.is_owner
+          ? el("button", {
+              class: "ghost",
+              onclick: async () => {
+                if (!confirm("Alle Sitzungen von " + data.member.display_name + " beenden?")) return;
+                try {
+                  await api("/members/" + id + "/sessions/revoke", { method: "POST" });
+                  toast("Sitzungen beendet.");
+                } catch (err) { toast(err.message, true); }
+              },
+            }, "Sitzungen beenden")
+          : null,
+        el("button", { class: "ghost", onclick: closeModal }, "Schließen"),
+      ].filter(Boolean),
     );
     render();
   } catch (err) {
@@ -1468,6 +1672,48 @@ async function openMemberProfile(id) {
 
 function membersView() {
   const data = { members: state.membersData || [] };
+  const createCard = state.boot?.is_owner
+    ? (() => {
+        const display = el("input", { placeholder: "z. B. Alex", maxlength: "40" });
+        const username = el("input", { placeholder: "z. B. alex", autocomplete: "off" });
+        const password = el("input", {
+          type: "password", placeholder: "mindestens 8 Zeichen", autocomplete: "new-password",
+        });
+        const team = el("select", {},
+          el("option", { value: "" }, "Keine Gruppe"),
+          ...(state.boot.all_teams || []).map((t) => el("option", { value: String(t.id) }, t.name)));
+        return el("div", { class: "card" },
+          el("h2", {}, "Mitglied anlegen"),
+          field("Anzeigename", display),
+          field("Benutzername", username),
+          field("Passwort", password),
+          field("Gruppe (optional)", team),
+          el("button", {
+            class: "primary",
+            onclick: async () => {
+              if (!display.value.trim()) return toast("Anzeigename fehlt.", true);
+              if (password.value.length < 8) return toast("Das Passwort braucht mindestens 8 Zeichen.", true);
+              try {
+                await api("/members", {
+                  method: "POST",
+                  body: {
+                    display_name: display.value,
+                    username: username.value,
+                    password: password.value,
+                    team_id: team.value ? Number(team.value) : undefined,
+                  },
+                });
+                await loadMembers();
+                await loadTeams();
+                toast("Mitglied angelegt.");
+              } catch (err) { toast(err.message, true); }
+            },
+          }, "Anlegen"),
+          el("div", { class: "muted small", style: "margin-top:12px" },
+            "Lokaler Zugang für Teammitglieder. Discord-Konten entstehen beim ersten Discord-Login automatisch."),
+        );
+      })()
+    : null;
   return el("div", { class: "grid cols-2" },
     el("div", { class: "card" },
       el("h2", {}, "Mitglieder (" + data.members.length + ")"),
@@ -1495,6 +1741,7 @@ function membersView() {
         el("div", {}, "• Alles wird im Verlauf der Aufgabe protokolliert."),
       ),
     ),
+    createCard,
   );
 }
 
@@ -1635,6 +1882,158 @@ function openCreateMeeting() {
     ],
   );
   render();
+}
+
+/* ---------------- Einstellungen ---------------- */
+
+function settingsView() {
+  const s = state.settings || {};
+  const auth = s.auth || {};
+  const nameInput = el("input", {
+    id: "panel-name",
+    value: s.panel_name || state.boot?.panel_name || "",
+    maxlength: "60",
+    required: "required",
+  });
+
+  const saveName = async (ev) => {
+    const button = ev.currentTarget;
+    button.disabled = true;
+    try {
+      const res = await api("/settings", { method: "POST", body: { panel_name: nameInput.value } });
+      state.settings = { ...s, panel_name: res.panel_name };
+      if (state.boot) state.boot.panel_name = res.panel_name;
+      toast("Panel-Name gespeichert.");
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+    }
+  };
+
+  const unlinkDiscord = async () => {
+    if (!confirm("Discord-Verknüpfung wirklich lösen? Danach gilt wieder der lokale Login.")) return;
+    try {
+      await api("/auth/discord/unlink", { method: "POST" });
+      await loadSettings();
+      await loadBoot();
+      await loadAuthConfig();
+      toast("Discord-Verknüpfung gelöst.");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const statusRow = (label, value, ok) => el(
+    "div",
+    { class: "spread" },
+    el("span", { class: "muted small" }, label),
+    el("span", { class: "pill " + (ok ? "done" : "private") }, value),
+  );
+
+  const discordEnabled = Boolean(auth.discord_enabled);
+  const linked = Boolean(auth.discord_linked);
+  const redirectUri = auth.discord_redirect_uri || "https://dein-panel.example.com/api/auth/discord/callback";
+
+  const discordCard = el(
+    "div",
+    { class: "card" },
+    el("h2", {}, "Anmeldung"),
+    el(
+      "div",
+      { class: "stack", style: "margin-top:14px" },
+      statusRow("Discord OAuth", discordEnabled ? "aktiv" : "nicht konfiguriert", discordEnabled),
+      statusRow("Lokaler Login", auth.password_login ? "aktiv" : "deaktiviert", Boolean(auth.password_login)),
+      statusRow("Dein Discord-Konto", linked ? "verknüpft" : "nicht verknüpft", linked),
+    ),
+    discordEnabled
+      ? el(
+          "div",
+          { class: "stack", style: "margin-top:16px" },
+          linked
+            ? el("div", { class: "stack" },
+                el("div", { class: "notice ok" }, "Dein Konto ist mit Discord verbunden. Du kannst dich ab jetzt über Discord anmelden."),
+                el("button", { class: "ghost", onclick: unlinkDiscord }, "Verknüpfung lösen"),
+              )
+            : el(
+                "div",
+                { class: "stack" },
+                el("div", { class: "muted small" },
+                  "Verknüpfe dein Discord-Konto, damit die Anmeldung über Discord zu diesem Owner-Konto führt."),
+                el(
+                  "button",
+                  { class: "primary", onclick: () => { location.href = "/api/auth/discord?link=1"; } },
+                  "Discord verknüpfen",
+                ),
+              ),
+          !auth.password_login && !linked
+            ? el(
+                "div",
+                { class: "card notice warn", style: "margin:0" },
+                el("b", {}, "Wichtig: "),
+                "Der lokale Login ist deaktiviert. Verknüpfe Discord jetzt – sonst kommst du nach dem Abmelden nicht mehr hinein. Notfall: ",
+                el("code", {}, "AUTH_ALLOW_PASSWORD=1"),
+                " setzen und den Server neu starten.",
+              )
+            : null,
+          auth.password_login
+            ? el("div", { class: "muted small" },
+                auth.allow_password
+                  ? "Der lokale Login ist dauerhaft als Notfall-Zugang aktiv (AUTH_ALLOW_PASSWORD=1)."
+                  : "Der lokale Login bleibt aktiv, bis ein Owner mit Discord verknüpft ist.")
+            : null,
+        )
+      : el(
+          "div",
+          { class: "stack", style: "margin-top:16px" },
+          el(
+            "div",
+            { class: "card notice warn", style: "margin:0" },
+            el("b", {}, "Noch nicht eingerichtet. "),
+            "Bis dahin gilt der lokale Login. Sobald Discord konfiguriert ist, wird Discord der primäre Login.",
+          ),
+          el("div", { class: "small muted" },
+            "1. Im Discord Developer Portal eine Application anlegen und unter OAuth2 die Redirect-URL eintragen:"),
+          el("code", { class: "block-code" }, redirectUri),
+          el("div", { class: "small muted" }, "2. Diese Variablen im Egg bzw. in der .env setzen:"),
+          el(
+            "div",
+            { class: "stack small" },
+            el("code", {}, "DISCORD_CLIENT_ID"),
+            el("code", {}, "DISCORD_CLIENT_SECRET"),
+            el("code", {}, "DISCORD_REDIRECT_URI"),
+            el("code", {}, "DISCORD_GUILD_ID"),
+            el("code", {}, "DISCORD_OWNER_ID"),
+            el("code", {}, "AUTH_ALLOW_PASSWORD=1"),
+          ),
+          el("div", { class: "small muted" },
+            "Nur Mitglieder des Servers DISCORD_GUILD_ID dürfen sich anmelden. DISCORD_OWNER_ID vergibt Owner-Rechte; AUTH_ALLOW_PASSWORD hält den lokalen Login als Notfall-Zugang offen."),
+          auth.discord_missing && auth.discord_missing.length
+            ? el("div", { class: "small", style: "color:var(--danger)" }, "Es fehlen noch: " + auth.discord_missing.join(", "))
+            : null,
+        ),
+  );
+
+  return el(
+    "div",
+    { class: "grid", style: "gap:20px" },
+    el(
+      "div",
+      { class: "card" },
+      el("h2", {}, "Panel"),
+      el("p", { class: "muted small" },
+        "Der Name erscheint im Login, in der Seitenleiste und auf der Übersicht. Er lässt sich jederzeit ändern."),
+      el(
+        "div",
+        { class: "inline", style: "margin-top:14px;align-items:flex-end" },
+        el(
+          "div",
+          { class: "field", style: "flex:1;min-width:220px;margin:0" },
+          el("label", { for: "panel-name" }, "Panel-Name"),
+          nameInput,
+        ),
+        el("button", { class: "primary", onclick: saveName }, "Speichern"),
+      ),
+    ),
+    discordCard,
+  );
 }
 
 /* ---------------- Update ---------------- */
@@ -1849,16 +2248,41 @@ function updatesView() {
 /* ---------------- Start ---------------- */
 
 (async function start() {
+  const params = new URLSearchParams(location.search);
+  const authCode = params.get("auth");
+  const targetView = params.get("view");
+  if (params.toString()) history.replaceState({}, "", location.pathname);
+
+  await loadAuthConfig();
   try {
     await loadBoot();
   } catch {
     state.me = null;
   }
-  if (!state.me) return renderLogin();
+  if (!state.me) {
+    renderLogin();
+    if (authCode) {
+      const [message, isError] = AUTH_FLASH[authCode] || AUTH_FLASH.error;
+      toast(message, isError);
+    }
+    return;
+  }
   try {
     await refreshTasks();
   } catch {
     state.tasks = [];
   }
+  if (targetView === "settings" && state.boot?.is_owner) {
+    state.view = "settings";
+    try {
+      await loadSettings();
+    } catch {
+      state.view = "dashboard";
+    }
+  }
   render();
+  if (authCode) {
+    const [message, isError] = AUTH_FLASH[authCode] || AUTH_FLASH.error;
+    toast(message, isError);
+  }
 })();

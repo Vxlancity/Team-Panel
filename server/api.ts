@@ -1,9 +1,15 @@
 import { db } from "./db.ts";
 import {
   currentMember, createSession, sessionCookie, clearCookie, sessionToken, destroySession,
-  hashPassword, verifyPassword,
+  hashPassword, verifyPassword, oauthStateCookie, clearOAuthStateCookie, parseCookies,
 } from "./auth.ts";
-import { isOwner, memberTeamIds, q, logEvent, type Task } from "./queries.ts";
+import { isOwner, memberTeamIds, q, logEvent, ensureOwner, type Task } from "./queries.ts";
+import { panelName, setSetting, setupNeeded } from "./settings.ts";
+import {
+  authorizeUrl, createOAuthState, discordConfig, DiscordError, exchangeCode, fetchDiscordGuilds,
+  fetchDiscordUser, findOrCreateDiscordMember, isInGuild, linkDiscord, passwordLoginEnabled,
+  takeOAuthState,
+} from "./discord.ts";
 import {
   addComment, assign, canSee, decorate, getTask, HttpError, isOpen, isSupport, release, setStatus,
 } from "./tasks.ts";
@@ -41,12 +47,128 @@ function requireLogin(req: Request) {
   return member;
 }
 
+function redirect(location: string, cookies: string[] = []): Response {
+  const headers = new Headers({ location });
+  for (const cookie of cookies) headers.append("set-cookie", cookie);
+  return new Response(null, { status: 302, headers });
+}
+
 export async function handleApi(req: Request, path: string): Promise<Response> {
   const method = req.method;
   const parts = path.replace(/^\/api\/?/, "").split("/").filter(Boolean);
 
   // ---------- Auth ----------
+  if (parts[0] === "auth" && parts[1] === "config" && method === "GET") {
+    const config = discordConfig();
+    return json({
+      setup_needed: setupNeeded(),
+      panel_name: panelName(),
+      password_login: passwordLoginEnabled(config),
+      discord: { enabled: config.enabled },
+    });
+  }
+
+  if (parts[0] === "setup" && parts.length === 1 && method === "POST") {
+    if (!setupNeeded()) return json({ error: "Das Panel ist bereits eingerichtet." }, 409);
+    const b = await body(req);
+    const panel = str(b.panel_name).trim();
+    const display = str(b.display_name).trim();
+    const username = str(b.username).trim().toLowerCase();
+    const password = str(b.password);
+    if (!panel) return json({ error: "Bitte einen Panel-Namen angeben." }, 400);
+    if (panel.length > 60) return json({ error: "Der Panel-Name darf höchstens 60 Zeichen haben." }, 400);
+    if (!display) return json({ error: "Bitte einen Anzeigenamen angeben." }, 400);
+    if (display.length > 40) return json({ error: "Der Anzeigename darf höchstens 40 Zeichen haben." }, 400);
+    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+      return json({ error: "Ungültiger Benutzername (3–32 Zeichen: a–z, 0–9, _ . -)." }, 400);
+    }
+    if (password.length < 8 || password.length > 200) {
+      return json({ error: "Das Passwort braucht 8–200 Zeichen." }, 400);
+    }
+    if (password !== str(b.password_confirm)) {
+      return json({ error: "Die Passwörter stimmen nicht überein." }, 400);
+    }
+    const hash = await hashPassword(password);
+    let id: number;
+    try {
+      id = db.transaction(() => {
+        if (!setupNeeded()) throw new HttpError(409, "Das Panel ist bereits eingerichtet.");
+        const res = db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
+          .run(username, hash, display);
+        const memberId = Number(res.lastInsertRowid);
+        ensureOwner(memberId);
+        setSetting("panel_name", panel);
+        return memberId;
+      })();
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      return json({ error: "Benutzername ist bereits vergeben." }, 409);
+    }
+    const token = createSession(id);
+    return json(
+      { id, username, display_name: display, panel_name: panel },
+      201,
+      { "set-cookie": sessionCookie(token) },
+    );
+  }
+
+  if (parts[0] === "auth" && parts[1] === "discord" && parts.length === 2 && method === "GET") {
+    const config = discordConfig();
+    if (!config.enabled) return json({ error: "Discord-Login ist nicht konfiguriert." }, 400);
+    if (setupNeeded()) return redirect("/?auth=setup-required");
+    const link = new URL(req.url).searchParams.get("link") === "1";
+    let memberId: number | null = null;
+    if (link) {
+      const me = currentMember(req);
+      if (!me) return redirect("/?auth=login-required");
+      memberId = me.id;
+    }
+    const state = createOAuthState(link ? "link" : "login", memberId);
+    return redirect(authorizeUrl(config, state), [oauthStateCookie(state)]);
+  }
+
+  if (parts[0] === "auth" && parts[1] === "discord" && parts[2] === "callback" && method === "GET") {
+    const config = discordConfig();
+    if (!config.enabled) return redirect("/?auth=discord-disabled");
+    const url = new URL(req.url);
+    const clear = clearOAuthStateCookie();
+    if (url.searchParams.get("error")) return redirect("/?auth=denied", [clear]);
+    const state = url.searchParams.get("state") || "";
+    const cookieState = parseCookies(req.headers.get("cookie")).tp_oauth_state || "";
+    if (!state || state !== cookieState) return redirect("/?auth=state", [clear]);
+    const pending = takeOAuthState(state);
+    if (!pending) return redirect("/?auth=state", [clear]);
+    const code = url.searchParams.get("code") || "";
+    if (!code) return redirect("/?auth=error", [clear]);
+    try {
+      const accessToken = await exchangeCode(config, code);
+      const user = await fetchDiscordUser(accessToken);
+      const guilds = await fetchDiscordGuilds(accessToken);
+      if (!isInGuild(guilds, config)) return redirect("/?auth=not_in_guild", [clear]);
+      let member;
+      if (pending.mode === "link") {
+        const me = currentMember(req);
+        if (!me || me.id !== pending.member_id) return redirect("/?auth=link_session", [clear]);
+        member = linkDiscord(me.id, user, config);
+      } else {
+        member = findOrCreateDiscordMember(user, config);
+      }
+      const token = createSession(member.id);
+      const target = pending.mode === "link" ? "/?view=settings&auth=discord_linked" : "/";
+      return redirect(target, [clear, sessionCookie(token)]);
+    } catch (err) {
+      if (!(err instanceof DiscordError)) console.error(err);
+      const reason = err instanceof DiscordError ? err.code : "error";
+      const target = pending.mode === "link" ? "/?view=settings&auth=" : "/?auth=";
+      return redirect(target + encodeURIComponent(reason), [clear]);
+    }
+  }
+
   if (parts[0] === "login" && method === "POST") {
+    const config = discordConfig();
+    if (!passwordLoginEnabled(config)) {
+      return json({ error: "Der lokale Login ist deaktiviert. Bitte über Discord anmelden." }, 403);
+    }
     const b = await body(req);
     const username = str(b.username).trim().toLowerCase();
     const password = str(b.password);
@@ -62,22 +184,6 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     );
   }
 
-  if (parts[0] === "register" && method === "POST") {
-    const b = await body(req);
-    const username = str(b.username).trim().toLowerCase();
-    const password = str(b.password);
-    const display = str(b.display_name).trim() || username;
-    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) return json({ error: "Ungültiger Benutzername." }, 400);
-    if (password.length < 8) return json({ error: "Passwort braucht mindestens 8 Zeichen." }, 400);
-    if (q.memberByUsername.get(username)) return json({ error: "Benutzername ist vergeben." }, 409);
-    const hash = await hashPassword(password);
-    const res = db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
-      .run(username, hash, display);
-    const id = Number(res.lastInsertRowid);
-    const token = createSession(id);
-    return json({ id, display_name: display, username }, 201, { "set-cookie": sessionCookie(token) });
-  }
-
   if (parts[0] === "logout" && method === "POST") {
     destroySession(sessionToken(req));
     return json({ ok: true }, 200, { "set-cookie": clearCookie() });
@@ -90,10 +196,64 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       member,
       is_owner: isOwner(member.id),
       teams: q.memberTeams.all(member.id),
+      discord_linked: Boolean(member.discord_id),
     });
   }
 
   const me = requireLogin(req);
+
+  // ---------- Discord-Verknüpfung lösen ----------
+  if (parts[0] === "auth" && parts[1] === "discord" && parts[2] === "unlink" && method === "POST") {
+    const config = discordConfig();
+    if (!config.enabled) return json({ error: "Discord ist nicht konfiguriert." }, 400);
+    const row = db.query<{ password: string }, [number]>(
+      "SELECT password FROM members WHERE id = ?",
+    ).get(me.id);
+    if (!row || !row.password) {
+      return json({ error: "Dieses Konto hat keinen lokalen Login. Die Verknüpfung kann nicht gelöst werden." }, 400);
+    }
+    const otherLinkedOwners = db.query<{ n: number }, [number]>(`
+      SELECT COUNT(*) AS n FROM team_members tm
+      JOIN teams t ON t.id = tm.team_id
+      JOIN members m ON m.id = tm.member_id
+      WHERE t.name = 'Owner' AND tm.is_lead = 1 AND m.discord_id IS NOT NULL AND m.id != ?
+    `).get(me.id)?.n ?? 0;
+    if (!config.allowPassword && otherLinkedOwners > 0) {
+      return json({
+        error: "Der lokale Login ist deaktiviert, weil ein anderer Owner mit Discord verknüpft ist. Setze AUTH_ALLOW_PASSWORD=1, um die Verknüpfung zu lösen.",
+      }, 400);
+    }
+    db.query("UPDATE members SET discord_id = NULL WHERE id = ?").run(me.id);
+    return json({ ok: true, password_login: passwordLoginEnabled(config) });
+  }
+
+  // ---------- Einstellungen ----------
+  if (parts[0] === "settings" && parts.length === 1 && method === "GET") {
+    const config = discordConfig();
+    return json({
+      panel_name: panelName(),
+      is_owner: isOwner(me.id),
+      auth: {
+        password_login: passwordLoginEnabled(config),
+        allow_password: config.allowPassword,
+        discord_enabled: config.enabled,
+        discord_missing: config.missing,
+        discord_linked: Boolean(me.discord_id),
+        discord_redirect_uri: config.redirectUri,
+      },
+    });
+  }
+
+  if (parts[0] === "settings" && parts.length === 1 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Einstellungen ändern." }, 403);
+    const b = await body(req);
+    const name = str(b.panel_name).trim();
+    if (!name || name.length > 60) {
+      return json({ error: "Der Panel-Name braucht 1–60 Zeichen." }, 400);
+    }
+    setSetting("panel_name", name);
+    return json({ panel_name: name });
+  }
 
   // ---------- Übersicht ----------
   if (parts[0] === "bootstrap" && method === "GET") {
@@ -111,7 +271,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       is_owner: owner,
       is_support: isSupport(me.id),
       version: update.current,
-      panel_name: (process.env.PANEL_NAME || "Team").trim() || "Team",
+      panel_name: panelName(),
       update: {
         available: update.update_available,
         current: update.current,
@@ -145,8 +305,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
 
   if (parts[0] === "update" && parts[1] === "check" && method === "POST") {
     if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen nach Updates suchen." }, 403);
-    const state = await refreshUpdateState(true);
-    return json({ ...state, can_apply: true });
+    await refreshUpdateState(true);
+    return json({ ...getUpdateState(), can_apply: true });
   }
 
   if (parts[0] === "update" && parts[1] === "apply" && method === "POST") {
@@ -319,6 +479,49 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     });
   }
 
+  if (parts[0] === "members" && parts.length === 1 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Mitglieder anlegen." }, 403);
+    const b = await body(req);
+    const display = str(b.display_name).trim();
+    const username = str(b.username).trim().toLowerCase();
+    const password = str(b.password);
+    const teamId = num(b.team_id);
+    if (!display || display.length > 40) {
+      return json({ error: "Der Anzeigename braucht 1–40 Zeichen." }, 400);
+    }
+    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+      return json({ error: "Ungültiger Benutzername (3–32 Zeichen: a–z, 0–9, _ . -)." }, 400);
+    }
+    if (password.length < 8 || password.length > 200) {
+      return json({ error: "Das Passwort braucht 8–200 Zeichen." }, 400);
+    }
+    if (q.memberByUsername.get(username)) {
+      return json({ error: "Benutzername ist vergeben." }, 409);
+    }
+    if (teamId) {
+      const team = db.query<{ id: number }, [number]>("SELECT id FROM teams WHERE id = ?").get(teamId);
+      if (!team) return json({ error: "Gruppe nicht gefunden." }, 400);
+    }
+    const hash = await hashPassword(password);
+    try {
+      const id = db.transaction(() => {
+        if (q.memberByUsername.get(username)) throw new HttpError(409, "Benutzername ist vergeben.");
+        const res = db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
+          .run(username, hash, display);
+        const memberId = Number(res.lastInsertRowid);
+        if (teamId) {
+          db.query("INSERT OR IGNORE INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 0)")
+            .run(teamId, memberId);
+        }
+        return memberId;
+      })();
+      return json({ id }, 201);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      return json({ error: "Mitglied konnte nicht angelegt werden." }, 400);
+    }
+  }
+
   if (parts[0] === "members" && parts[1] && method === "GET") {
     const id = num(parts[1]);
     if (!id) return json({ error: "Ungültige ID." }, 400);
@@ -333,6 +536,15 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       is_owner: isOwner(id),
       tasks: tasks.map(decorate),
     });
+  }
+
+  if (parts[0] === "members" && parts[1] && parts[2] === "sessions" && parts[3] === "revoke" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Sitzungen beenden." }, 403);
+    const id = num(parts[1]);
+    if (!id) return json({ error: "Ungültige ID." }, 400);
+    if (!q.memberById.get(id)) return json({ error: "Mitglied nicht gefunden." }, 404);
+    const res = db.query("DELETE FROM sessions WHERE member_id = ?").run(id);
+    return json({ ok: true, revoked: res.changes });
   }
 
   // ---------- Gruppen (Teams) ----------

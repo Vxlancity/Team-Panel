@@ -491,10 +491,16 @@ export async function refreshUpdateState(force = false): Promise<UpdateState> {
 
 export function getUpdateState(): UpdateState {
   const current = readLocalVersion();
+  // Ein zwischengespeichertes Ziel, das nicht neuer als die lokale Version ist,
+  // ist kein sinnvolles Update-Ziel (z. B. nach einem lokalen Versionssprung).
+  const ahead = Boolean(state.target_version && compareVersions(state.target_version, current) <= 0);
   return {
     ...state,
+    target_version: ahead ? null : state.target_version,
+    target_kind: ahead ? null : state.target_kind,
+    target_ref: ahead ? null : state.target_ref,
     current,
-    update_available: Boolean(state.target_version && compareVersions(state.target_version, current) > 0),
+    update_available: !ahead && Boolean(state.target_version && compareVersions(state.target_version, current) > 0),
   };
 }
 

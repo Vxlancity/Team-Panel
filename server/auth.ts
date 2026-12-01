@@ -16,6 +16,7 @@ export function parseCookies(header: string | null): Record<string, string> {
 
 export function createSession(memberId: number): string {
   const token = crypto.randomUUID().replaceAll("-", "") + Math.random().toString(36).slice(2);
+  db.query("DELETE FROM sessions WHERE created_at < datetime('now', '-30 days')").run();
   db.query("INSERT INTO sessions (token, member_id) VALUES (?, ?)").run(token, memberId);
   return token;
 }
@@ -25,21 +26,36 @@ export function destroySession(token: string | undefined) {
   db.query("DELETE FROM sessions WHERE token = ?").run(token);
 }
 
+/** Hinter HTTPS (erkennbar an der Discord-Redirect-URI) Cookies nur verschlüsselt senden. */
+function secureSuffix(): string {
+  const https = (process.env.DISCORD_REDIRECT_URI || "").trim().startsWith("https://") ||
+    process.env.PANEL_SECURE_COOKIES === "1";
+  return https ? "; Secure" : "";
+}
+
 export function sessionCookie(token: string): string {
-  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`;
+  return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${secureSuffix()}`;
 }
 
 export function clearCookie(): string {
-  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureSuffix()}`;
+}
+
+export function oauthStateCookie(state: string): string {
+  return `tp_oauth_state=${state}; Path=/; HttpOnly; SameSite=Lax; Max-Age=600${secureSuffix()}`;
+}
+
+export function clearOAuthStateCookie(): string {
+  return `tp_oauth_state=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureSuffix()}`;
 }
 
 export function currentMember(req: Request): Member | null {
   const token = parseCookies(req.headers.get("cookie"))[SESSION_COOKIE];
   if (!token) return null;
   const row = db.query<Member, [string]>(`
-    SELECT m.id, m.username, m.display_name, m.joined_at
+    SELECT m.id, m.username, m.display_name, m.joined_at, m.discord_id
     FROM sessions s JOIN members m ON m.id = s.member_id
-    WHERE s.token = ?`).get(token);
+    WHERE s.token = ? AND s.created_at > datetime('now', '-30 days')`).get(token);
   return row ?? null;
 }
 

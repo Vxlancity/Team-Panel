@@ -90,4 +90,28 @@ CREATE TABLE IF NOT EXISTS meeting_attendance (
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_assignee ON tasks(assignee_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_team ON tasks(team_id);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_states (
+  state      TEXT PRIMARY KEY,
+  mode       TEXT NOT NULL DEFAULT 'login',
+  member_id  INTEGER REFERENCES members(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+
+// Discord-Verknüpfung nachrüsten, ohne bestehende Datenbanken anzufassen.
+const memberColumns = db.query<{ name: string }, []>("PRAGMA table_info(members)").all();
+if (!memberColumns.some((column) => column.name === "discord_id")) {
+  db.exec("ALTER TABLE members ADD COLUMN discord_id TEXT");
+}
+db.exec(`
+CREATE UNIQUE INDEX IF NOT EXISTS idx_members_discord_id
+  ON members(discord_id) WHERE discord_id IS NOT NULL;
+DELETE FROM oauth_states WHERE created_at < datetime('now', '-15 minutes');
+DELETE FROM sessions WHERE created_at < datetime('now', '-30 days');
 `);

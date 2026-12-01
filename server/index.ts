@@ -1,62 +1,10 @@
 import { existsSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { handleApi } from "./api.ts";
-import { db } from "./db.ts";
-import { hashPassword } from "./auth.ts";
+import { setupNeeded } from "./settings.ts";
 import { LOCAL_VERSION, startAutoCheck } from "./update.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
-
-async function seed() {
-  const count = db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM members").get();
-  if (count && count.n > 0) return;
-
-  const ownerName = process.env.SEED_OWNER_NAME || "owner";
-  const ownerPass = process.env.SEED_OWNER_PASSWORD || "changeme123";
-  const ownerId = Number(
-    db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
-      .run(ownerName.toLowerCase(), await hashPassword(ownerPass), "Owner").lastInsertRowid,
-  );
-
-  const devId = Number(
-    db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
-      .run("dev", await hashPassword("dev12345"), "Dev Nova").lastInsertRowid,
-  );
-  const supportId = Number(
-    db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
-      .run("support", await hashPassword("support123"), "Support Kim").lastInsertRowid,
-  );
-  Number(
-    db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
-      .run("member", await hashPassword("member123"), "Member Alex").lastInsertRowid,
-  );
-
-  const teams: [string, string, string][] = [
-    ["Owner", "#f59e0b", "Teamleitung und Entscheidungen"],
-    ["Support", "#0ea5e9", "Nimmt Meldungen auf"],
-    ["Development", "#22c55e", "Entwickelt Fixes und Features"],
-  ];
-  const teamIds: Record<string, number> = {};
-  for (const [name, color, description] of teams) {
-    teamIds[name] = Number(
-      db.query("INSERT INTO teams (name, color, description) VALUES (?, ?, ?)").run(name, color, description)
-        .lastInsertRowid,
-    );
-  }
-
-  db.query("INSERT INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 1)")
-    .run(teamIds["Owner"], ownerId);
-  db.query("INSERT INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 1)")
-    .run(teamIds["Development"], devId);
-  db.query("INSERT INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 1)")
-    .run(teamIds["Support"], supportId);
-
-  console.log(`[seed] Demo-Accounts angelegt:`);
-  console.log(`[seed]   Owner   ${ownerName.toLowerCase()} / ${ownerPass}`);
-  console.log(`[seed]   Support support / support123`);
-  console.log(`[seed]   Dev     dev / dev12345`);
-  console.log(`[seed]   Member  member / member123`);
-}
 
 async function serveStatic(pathname: string): Promise<Response> {
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
@@ -70,8 +18,6 @@ async function serveStatic(pathname: string): Promise<Response> {
   // SPA-Fallback
   return new Response(Bun.file(join(PUBLIC_DIR, "index.html")));
 }
-
-await seed();
 
 const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
 
@@ -110,6 +56,7 @@ startAutoCheck();
 
 // Damit das Panel den Server im Egg als "running" erkennt.
 console.log(`[team-panel] TeamPanel v${LOCAL_VERSION} listening on ${server.hostname}:${server.port}`);
+if (setupNeeded()) console.log("[team-panel] Ersteinrichtung offen: Panel im Browser öffnen und Name/Owner festlegen.");
 console.log("TeamPanel started");
 
 process.on("SIGINT", () => {

@@ -5,6 +5,7 @@ export type Member = {
   username: string;
   display_name: string;
   password?: string;
+  discord_id?: string | null;
   joined_at: string;
 };
 
@@ -34,7 +35,8 @@ export type Task = {
 
 export const q = {
   memberByUsername: db.query<Member, [string]>("SELECT * FROM members WHERE username = ?"),
-  memberById: db.query<Member, [number]>("SELECT id, username, display_name, joined_at FROM members WHERE id = ?"),
+  memberById: db.query<Member, [number]>("SELECT id, username, display_name, joined_at, discord_id FROM members WHERE id = ?"),
+  memberByDiscordId: db.query<Member, [string]>("SELECT id, username, display_name, joined_at, discord_id FROM members WHERE discord_id = ?"),
   allMembers: db.query<Member, []>("SELECT id, username, display_name, joined_at FROM members ORDER BY display_name"),
 
   memberTeams: db.query<Team, [number]>(`
@@ -49,12 +51,37 @@ export const q = {
     WHERE tm.team_id = ? ORDER BY tm.is_lead DESC, m.display_name`),
 };
 
+/** Macht ein Mitglied zum Owner (legt die Owner-Gruppe an, falls sie fehlt). */
+export function ensureOwner(memberId: number) {
+  let team = db.query<{ id: number }, []>("SELECT id FROM teams WHERE name = 'Owner'").get();
+  if (!team) {
+    const created = db.query(
+      "INSERT INTO teams (name, color, description) VALUES ('Owner', '#f59e0b', 'Teamleitung und Entscheidungen')",
+    ).run();
+    team = { id: Number(created.lastInsertRowid) };
+  }
+  db.query(`
+    INSERT INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 1)
+    ON CONFLICT(team_id, member_id) DO UPDATE SET is_lead = 1
+  `).run(team.id, memberId);
+}
+
 /** Owner = Mitglied der Gruppe "Owner" mit Leitungsflag. Teamleitung allein reicht nicht. */
 export function isOwner(memberId: number): boolean {
   const row = db.query<{ n: number }, [number]>(
     `SELECT COUNT(*) AS n FROM team_members tm JOIN teams t ON t.id = tm.team_id
      WHERE tm.member_id = ? AND t.name = 'Owner' AND tm.is_lead = 1`,
   ).get(memberId);
+  return !!row && row.n > 0;
+}
+
+export function hasLinkedOwner(): boolean {
+  const row = db.query<{ n: number }, []>(`
+    SELECT COUNT(*) AS n FROM team_members tm
+    JOIN teams t ON t.id = tm.team_id
+    JOIN members m ON m.id = tm.member_id
+    WHERE t.name = 'Owner' AND tm.is_lead = 1 AND m.discord_id IS NOT NULL
+  `).get();
   return !!row && row.n > 0;
 }
 

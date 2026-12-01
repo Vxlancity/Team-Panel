@@ -21,16 +21,16 @@ Panel: http://127.0.0.1:3000
 Einstellungen stehen in `.env` (wird von Bun automatisch gelesen), Vorlage ist
 `.env.example`. Echte Umgebungsvariablen haben Vorrang.
 
-Beim ersten Start werden Demo-Accounts angelegt:
+## Ersteinrichtung
 
-| Rolle | Login | Passwort |
-|---|---|---|
-| Owner | `owner` | `changeme123` |
-| Support | `support` | `support123` |
-| Dev | `dev` | `dev12345` |
-| Member | `member` | `member123` |
+Beim ersten Start ist noch niemand angelegt. Das Panel zeigt stattdessen die Einrichtung:
+Panel-Name, Anzeigename, Benutzername und Passwort. Dieses Konto wird **Owner** und hat alle
+Rechte. Es werden keine Demo-Konten mehr angelegt. Weitere lokale Zugänge legst du als Owner
+unter **Mitglieder → Mitglied anlegen** an; mit Discord entstehen Konten später automatisch.
 
-Nach dem ersten Login bitte Passwörter ändern bzw. `SEED_OWNER_PASSWORD` setzen.
+Den Panel-Namen kannst du später unter **Einstellungen** ändern. Bei bestehenden
+Installationen mit Mitgliedern in `panel.db` erscheint die Einrichtung nicht – die Konten
+bleiben unverändert.
 
 ## Im Pterodactyl/FeatherPanel
 
@@ -52,7 +52,7 @@ Server-Variablen ergänzen (Startup-Seite des Servers):
 |---|---|
 | `PORT` / `SERVER_PORT` | Port, auf dem das Panel lauscht (muss eine Allocation sein) |
 | `DATA_DIR` | z. B. `/home/container/data` – dort liegt `panel.db` |
-| `PANEL_NAME` | Anzeigename im Board-Header (Standard: `Team`) |
+| `PANEL_NAME` | Fallback-Anzeigename, falls bei der Einrichtung keiner gesetzt wurde |
 | `GITHUB_REPO` | `Vxlancity/Team-Panel` für den Update-Check |
 | `GITHUB_TOKEN` | optional, hebt das GitHub-API-Limit von 60 Anfragen/Stunde an |
 
@@ -100,6 +100,47 @@ server {
 **Backups:** Pterodactyl-Backups decken das Server-Verzeichnis ab – `data/panel.db` ist
 damit enthalten. Wichtig, weil die Datei alle Aufgaben, Mitglieder und Protokolle enthält.
 
+## Discord-Login (optional)
+
+Ohne Discord bleibt der lokale Login aktiv. Sobald Client-ID, Secret, Redirect-URI und
+Server-ID gesetzt sind, wird Discord der primäre Login. Der lokale Login bleibt so lange
+aktiv, bis ein Owner sein Discord-Konto verknüpft hat – so kannst du dich beim Umschalten
+nicht aussperren. Danach ist er standardmäßig deaktiviert, außer du setzt
+`AUTH_ALLOW_PASSWORD=1`.
+
+1. Im [Discord Developer Portal](https://discord.com/developers/applications) eine
+   Application anlegen.
+2. Unter **OAuth2 → Redirects** die exakte Rücksprung-URL eintragen:
+   `https://panel.example.com/api/auth/discord/callback`.
+3. Diese Variablen setzen:
+
+| Variable | Zweck |
+|---|---|
+| `DISCORD_CLIENT_ID` | Client-ID der Application |
+| `DISCORD_CLIENT_SECRET` | Client-Secret der Application |
+| `DISCORD_REDIRECT_URI` | exakt die eingetragene Redirect-URL |
+| `DISCORD_GUILD_ID` | nur Mitglieder dieses Discord-Servers dürfen ins Panel |
+| `DISCORD_OWNER_ID` | optional: diese Discord-User-ID bekommt Owner-Rechte |
+| `AUTH_ALLOW_PASSWORD` | optional: `1` behält den lokalen Login als Notfall-Zugang |
+
+Der Ablauf: Discord-Login → Rücksprung ins Panel → Prüfung der Server-Mitgliedschaft über
+den OAuth-Scope `guilds` → Konto anlegen bzw. verknüpfen → Session. Wer nicht auf dem
+freigegebenen Server ist, wird abgewiesen. Ein Bot muss dafür nicht im Server sein.
+
+Bestehende Konten verknüpfst du unter **Einstellungen → Anmeldung → Discord verknüpfen**.
+Aktiviere Discord auf einem bestehenden Panel deshalb erst, nachdem du dein Konto verknüpft
+hast – oder setze `DISCORD_OWNER_ID` auf deine Discord-User-ID. Eine falsche Verknüpfung
+lässt sich dort wieder lösen. Ist der lokale Login deaktiviert, verknüpfe Discord **bevor**
+du dich abmeldest – sonst kommst du nicht mehr hinein. Notfall: `AUTH_ALLOW_PASSWORD=1`
+setzen und den Server neu starten.
+
+Die Server-Mitgliedschaft wird beim Login geprüft. Sessions laufen serverseitig nach 30
+Tagen ab. Owner können im Mitgliederprofil alle Sitzungen eines Mitglieds sofort beenden –
+zum Beispiel nach dem Entfernen aus dem Discord-Server.
+
+Cookies werden automatisch mit `Secure` gesetzt, wenn `DISCORD_REDIRECT_URI` mit `https://`
+beginnt. `PANEL_SECURE_COOKIES=1` erzwingt das auch bei anderer Konfiguration.
+
 ## Repository
 
 Upstream ist **https://github.com/Vxlancity/Team-Panel**. Der Branch `main` ist gepusht und
@@ -115,9 +156,9 @@ installiertes Panel zeigt Updates an, installiert sie aber nicht selbst.
 
 Neue Version veröffentlichen:
 
-1. `version` in `package.json` erhöhen (z. B. `0.3.0` → `0.3.1`).
+1. `version` in `package.json` erhöhen (z. B. `0.4.0` → `0.4.1`).
 2. Committen und pushen (`git push origin main`).
-3. Optional in GitHub ein Release mit Tag `v0.3.1` und Changelog anlegen – der Branch muss auf
+3. Optional in GitHub ein Release mit Tag `v0.4.1` und Changelog anlegen – der Branch muss auf
 demselben Stand sein, sonst zeigt das Panel weiter den Branch-Stand.
 
 ## Automatischer Update-Check
@@ -136,10 +177,10 @@ und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hin
 - **GitHub-Releases** (`/repos/:repo/releases`, ersatzweise Tags) liefern nur den Changelog.
   Ohne Git-Checkout wird das Release zwar als Ziel angezeigt, aber nicht automatisch installiert.
 - `GITHUB_REPO` hat Vorrang; ohne die Variable liest das Panel `origin` aus dem Git-Checkout.
-- Ein Release erstellen: in GitHub → Releases → „Draft a new release" → Tag `v0.3.1` setzen,
+- Ein Release erstellen: in GitHub → Releases → „Draft a new release" → Tag `v0.4.1` setzen,
   Changelog eintragen, veröffentlichen. Wichtig: den Branch (z. B. `main`) auf denselben Stand
   bringen, sonst bleibt die Anzeige beim Branch-Stand.
-- Beispiel: `version` auf `0.3.1` erhöhen, committen, pushen, Release mit Tag `v0.3.1` anlegen.
+- Beispiel: `version` auf `0.4.1` erhöhen, committen, pushen, Release mit Tag `v0.4.1` anlegen.
 
 **Was der Update-Knopf macht**
 
@@ -201,14 +242,16 @@ lädt keine Fonts von externen CDNs.
 server/db.ts        SQLite-Schema
 server/api.ts       HTTP-Endpunkte
 server/tasks.ts     Aufgabenlogik, Sichtbarkeit, Zuweisung
+server/settings.ts  Panel-Name und Ersteinrichtung
+server/discord.ts   Discord-OAuth, Guild-Prüfung, Konto-Verknüpfung
 server/update.ts    GitHub-Update-Check und Selbst-Update
-server/index.ts     Bun-Server, Seed-Daten, statische Dateien
+server/index.ts     Bun-Server, statische Dateien
 public/             Frontend (Vanilla JS, kein Build-Schritt)
 runtime.ts          Einstieg für `bun runtime.ts`
 ```
 
 ## Noch nicht drin
 
-- Discord-Login (aktuell Benutzername/Passwort)
 - Discord-Bot für DMs bei neuen ToDos
+- Rollen-Sync aus Discord (Discord-Rollen → Panel-Gruppen)
 - FeatherPanel-Anbindung (Server-Daten über API-Key)
