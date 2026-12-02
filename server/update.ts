@@ -710,6 +710,7 @@ export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
     // Nach einem Downgrade hängt der Checkout an einem Tag. Für ein normales
     // Update zuerst zurück auf den Branch, sonst gibt es keinen Upstream.
     let branch = await currentBranch();
+    let returnedFromTag = false;
     if (!branch) {
       const returnBranch = state.checkout_branch || await defaultBranch();
       const checkout = await run(["git", "checkout", returnBranch]);
@@ -718,6 +719,7 @@ export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
       }
       steps.push(`git checkout ${returnBranch}`);
       branch = returnBranch;
+      returnedFromTag = true;
     }
 
     const upstream = await run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
@@ -784,6 +786,16 @@ export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
           return fail(`Abhängigkeiten für ${tag} konnten nicht installiert werden – zurückgerollt. Details: ${detail}`);
         }
         steps.push("Abhängigkeiten installiert");
+
+        // Eine versionierte bun.lock darf den nächsten Wechsel nicht blockieren.
+        const lockTracked = await run(["git", "ls-files", "--error-unmatch", "bun.lock"]);
+        if (lockTracked.ok) {
+          const lockDirty = await run(["git", "status", "--porcelain", "--", "bun.lock"]);
+          if (lockDirty.ok && lockDirty.out.trim()) {
+            await run(["git", "checkout", "--", "bun.lock"]);
+            steps.push("bun.lock unverändert gelassen (versioniert)");
+          }
+        }
       }
 
       const to = readLocalVersion();
@@ -822,6 +834,39 @@ export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
 
     const behind = await run(["git", "rev-list", "--count", `HEAD..${upstreamRef}`]);
     if (behind.ok && behind.out.trim() === "0") {
+      const to = readLocalVersion();
+      if (returnedFromTag || to !== from) {
+        // Der Branch-Checkout selbst hat Dateien geändert (Rückweg von einem Tag).
+        const supervised = isSupervised();
+        steps.push(supervised ? "Prozess wird neu gestartet" : "Prozess muss manuell neu gestartet werden");
+        state = {
+          ...state,
+          current: to,
+          target_version: to,
+          target_kind: "branch",
+          target_ref: upstreamRef,
+          checkout_branch: null,
+          update_available: false,
+          checked_at: new Date().toISOString(),
+          error: null,
+        };
+        persist();
+        if (supervised) {
+          setTimeout(() => {
+            console.log("[update] Neustart nach Rückkehr auf den Branch");
+            process.exit(0);
+          }, 1500);
+        }
+        return result({
+          ok: true,
+          message: supervised
+            ? `Zurück auf ${branch} (v${to}) gewechselt. Das Panel startet in wenigen Sekunden neu.`
+            : `Zurück auf ${branch} (v${to}) gewechselt. Bitte den Prozess neu starten (bun runtime.ts).`,
+          restart_required: true,
+          restart_in_seconds: supervised ? 2 : null,
+          to,
+        });
+      }
       state = {
         ...state,
         current: from,
