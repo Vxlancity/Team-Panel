@@ -13,6 +13,7 @@ Lizenz: MIT – das Panel darf frei genutzt, verändert und weitergegeben werden
 
 ```bash
 bun run start        # oder direkt: bun runtime.ts
+bun run index.js     # gleicher Start – so ruft FeatherPanel es auf
 ```
 
 Für den Typecheck einmal `bun install` (nur Dev-Abhängigkeiten; zum Starten nicht nötig).
@@ -184,15 +185,15 @@ installiertes Panel zeigt Updates an, installiert sie aber nicht selbst.
 
 Neue Version veröffentlichen:
 
-1. `version` in `package.json` erhöhen (z. B. `0.5.0` → `0.5.1`).
+1. `version` in `package.json` erhöhen (z. B. `0.6.0` → `0.6.1`).
 2. Committen und pushen (`git push origin main`).
-3. Optional in GitHub ein Release mit Tag `v0.5.1` und Changelog anlegen – der Branch muss auf
+3. Optional in GitHub ein Release mit Tag `vX.Y.Z` und Changelog anlegen – der Branch muss auf
 demselben Stand sein, sonst zeigt das Panel weiter den Branch-Stand.
 
 ## Automatischer Update-Check
 
 Das Panel prüft beim Start und danach alle sechs Stunden die neueste Version auf GitHub.
-Owner sehen im Menü **Update** die installierte Version, das neueste Release samt Changelog
+Owner sehen unter **Admin** (früher „Update“) die installierte Version, das neueste Release samt Changelog
 und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hinweis auf der
 Übersicht und ein Badge in der Seitenleiste.
 
@@ -205,10 +206,10 @@ und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hin
 - **GitHub-Releases** (`/repos/:repo/releases`, ersatzweise Tags) liefern nur den Changelog.
   Ohne Git-Checkout wird das Release zwar als Ziel angezeigt, aber nicht automatisch installiert.
 - `GITHUB_REPO` hat Vorrang; ohne die Variable liest das Panel `origin` aus dem Git-Checkout.
-- Ein Release erstellen: in GitHub → Releases → „Draft a new release" → Tag `v0.5.1` setzen,
+- Ein Release erstellen: in GitHub → Releases → „Draft a new release" → Tag `vX.Y.Z` setzen,
   Changelog eintragen, veröffentlichen. Wichtig: den Branch (z. B. `main`) auf denselben Stand
   bringen, sonst bleibt die Anzeige beim Branch-Stand.
-- Beispiel: `version` auf `0.5.1` erhöhen, committen, pushen, Release mit Tag `v0.5.1` anlegen.
+- Beispiel: `version` auf `0.6.1` erhöhen, committen, pushen, Release mit Tag `v0.6.1` anlegen.
 
 **Was der Update-Knopf macht**
 
@@ -320,6 +321,7 @@ runtime.ts          Einstieg für `bun runtime.ts`
 
 ## Noch nicht drin
 
-- Discord-Bot für DMs bei neuen ToDos
+- Discord-Bot für DMs bei neuen ToDos – seit v0.6.0 unter **Admin → Discord-Bot** angekündigt,
+  aber noch nicht aktiv
 - Rollen-Sync aus Discord (Discord-Rollen → Panel-Gruppen)
 - FeatherPanel-Anbindung (Server-Daten über API-Key)
