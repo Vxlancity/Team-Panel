@@ -2599,7 +2599,14 @@ function openCreateMeeting() {
 
 /** Statt Fragen im Panel: Anleitung, wie eine Panel-Idee als GitHub-Issue landet. */
 function questionsView() {
-  return el("div", { class: "grid", style: "gap:20px" }, questionsStarCard(), el("div", { class: "grid cols-2" }, questionsGuideCard(), questionsIdeaCard()));
+  return ideasSection();
+}
+
+/** Ideen & GitHub: Stern-Bitte oben, darunter die Anleitung und der Tipp. */
+function ideasSection() {
+  return el("div", { class: "grid ideas-grid", id: "about-ideas", style: "gap:16px" },
+    questionsStarCard(),
+    el("div", { class: "grid cols-2" }, questionsGuideCard(), questionsIdeaCard()));
 }
 
 /** Bitte um einen Stern: hilft dem Projekt sichtbar zu werden. */
@@ -3310,6 +3317,7 @@ function aboutView() {
         version ? el("span", { class: "chip" }, "Version v" + version) : null,
       ),
     ),
+    ideasSection(),
     el(
       "div",
       { class: "grid cols-2" },
@@ -3321,7 +3329,7 @@ function aboutView() {
           aboutPoint("board", "Board und Aufgaben", "Kanban-Board mit Drag & Drop, eigene To-dos, eine Warteliste für Owners und die Zuweisung an Personen oder Gruppen – inklusive Fälligkeiten, Labels, Checklisten und blockierenden Abhängigkeiten."),
           aboutPoint("teams", "Teamprofile", "Wer gehört zu welcher Gruppe? Teamprofile bündeln Mitglieder, damit die richtige Arbeit bei den richtigen Leuten landet."),
           aboutPoint("meetings", "Besprechungen", "Termine planen und festhalten, was beschlossen wurde – ohne das Protokoll in einem zweiten Werkzeug zu suchen."),
-          aboutPoint("questions", "Ideen fürs Panel", "Was am Panel fehlt, wird als GitHub-Issue eingetragen – mit einer Schritt-für-Schritt-Anleitung im Tab Ideen."),
+          aboutPoint("questions", "Ideen fürs Panel", "Was am Panel fehlt, wird als GitHub-Issue eingetragen – mit einer Schritt-für-Schritt-Anleitung hier auf der Seite."),
           aboutPoint("update", "Update-Check", "Das Panel schaut selbst nach, ob es eine neue Version gibt, und sichert vor dem Update die Datenbank."),
           aboutPoint("inbox", "Anmeldung wie im Team", "Discord-Login für den eigenen Server, lokale Konten als Fallback. Kein Passwort-Zoo für alle."),
         ),
@@ -3356,12 +3364,12 @@ function aboutView() {
       el("h2", {}, "Ehrlich gesagt"),
       el("div", { class: "about-text" },
         el("p", {}, "TeamPanel ist kein fertiges Produkt mit Support-Vertrag. Es ist ein Panel, das für ein konkretes Team gebaut wird und mit ihm wächst. Wer es nutzt, sollte einen Server bedienen können – eine Bun-Installation im Pterodactyl-Egg oder ein kleiner Root-Server reicht."),
-        el("p", {}, "Ideen für das Panel laufen über das GitHub-Repository: Der Tab Ideen erklärt Schritt für Schritt, wie daraus ein Issue wird – dort wird es beantwortet und umgesetzt."),
+        el("p", {}, "Ideen für das Panel laufen über das GitHub-Repository: Oben auf dieser Seite steht Schritt für Schritt, wie daraus ein Issue wird – dort wird es beantwortet und umgesetzt."),
         el("p", {}, "Wie viele Server das Panel nutzen, zählt jeder Server anonym mit: einmal pro Tag eine Zufalls-Kennung und die Version, keine IP, keine Adresse, keine Namen. Mit INSTALL_STATS_OPT_OUT=1 lässt sich das abschalten."),
       ),
       el("div", { class: "inline", style: "margin-top:14px" },
         el("a", { class: "chip", href: "https://github.com/" + FALLBACK_QUESTION_REPO, target: "_blank", rel: "noopener noreferrer" }, "Quellcode auf GitHub"),
-        el("button", { class: "chip", onclick: () => openView("questions") }, "Zu Ideen"),
+        el("button", { class: "chip", onclick: () => document.getElementById("about-ideas")?.scrollIntoView({ behavior: "smooth", block: "start" }) }, "Zu Ideen"),
       ),
     ),
     el("div", { class: "credit" }, "Made by ", creditLine()),

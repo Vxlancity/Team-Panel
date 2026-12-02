@@ -189,7 +189,7 @@ Deployen: `npx wrangler d1 create team-panel-installationen`, die `database_id` 
 
 ## Ideen-Tab
 
-Unter **Ideen** (`/fragen`) gibt es kein eigenes Fragen-Formular mehr. Was am Panel fehlt
+Unter **Ideen** auf der Seite **Über TeamPanel** (direkt unter der Versionsanzeige; frühere Adresse `/fragen`) gibt es kein eigenes Fragen-Formular mehr. Was am Panel fehlt
 oder nervt, wird im GitHub-Repository als Issue eingetragen – dort wird es beantwortet und
 umgesetzt. Der Tab erklärt das in zwei Karten:
 
