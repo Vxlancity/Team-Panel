@@ -57,8 +57,8 @@ Server-Variablen ergänzen (Startup-Seite des Servers):
 | `PORT` / `SERVER_PORT` | Port, auf dem das Panel lauscht (muss eine Allocation sein) |
 | `DATA_DIR` | z. B. `/home/container/data` – dort liegt `panel.db` |
 | `PANEL_NAME` | Fallback-Anzeigename, falls bei der Einrichtung keiner gesetzt wurde |
-| `GITHUB_REPO` | `Vxlancity/Team-Panel` – Update-Check und Fragen-Tab |
-| `GITHUB_TOKEN` | optional für den Update-Check; für den Fragen-Tab nötig, mit Schreibrecht für Issues (`issues:write` oder `repo`) |
+| `GITHUB_REPO` | `Vxlancity/Team-Panel` – Update-Check und Ideen-Tab |
+| `GITHUB_TOKEN` | optional für den Update-Check (für Issues nicht mehr nötig) |
 | `INSTALL_STATS_OPT_OUT` | `1` schaltet die anonyme Installations-Zählung ab (siehe unten) |
 
 **Start-Erkennung** (Startup-Seite, „Running when the console shows"):
@@ -156,7 +156,7 @@ direkt teilen:
 | Aufgaben | `/aufgaben` |
 | Teamprofile | `/teamprofile` |
 | Besprechungen | `/besprechungen` |
-| Fragen & Ideen | `/fragen` |
+| Ideen | `/fragen` |
 | Mitglieder | `/mitglieder` |
 | Einstellungen (Owner) | `/einstellungen` |
 | Administration (Owner) | `/admin` |
@@ -187,34 +187,25 @@ Deployen: `npx wrangler d1 create team-panel-installationen`, die `database_id` 
 `stats/wrangler.jsonc` eintragen, dann `npx wrangler d1 execute team-panel-installationen
 --remote --file=stats/schema.sql` und `npx wrangler deploy` in `stats/`.
 
-## Fragen-Tab
+## Ideen-Tab
 
-Unter **Fragen** kann jedes angemeldete Mitglied eine Frage oder Idee an das Team richten.
-Die Frage wird sofort als GitHub-Issue angelegt und bleibt zusätzlich im Panel sichtbar:
-Titel, Beschreibung, Autor und der Link zum Issue. Die Diskussion läuft im Issue; das Panel
-ist die Eingabe- und Lesefläche, keine zweite Kommentarspalte.
+Unter **Ideen** (`/fragen`) gibt es kein eigenes Fragen-Formular mehr. Was am Panel fehlt
+oder nervt, wird im GitHub-Repository als Issue eingetragen – dort wird es beantwortet und
+umgesetzt. Der Tab erklärt das in zwei Karten:
 
-Damit das funktioniert, braucht der Server:
+- **Panel-Idee als Issue** mit der aufklappbaren Anleitung *Anleitung: Issue auf GitHub
+  erstellen* und Direktlinks zu `…/issues/new` und `…/issues` (Repository: `GITHUB_REPO`,
+  sonst `Vxlancity/Team-Panel`). Die Anleitung nennt Titel, Beschreibung, Labels `idea` und
+  `question` sowie **Submit new issue** und das Teilen des Links im Team.
+- **Eine gute Panel-Idee**: Was fehlt, warum es wichtig ist, wo im Panel und was nachher
+  passieren soll – damit aus der Idee eine machbare Aufgabe wird.
 
-| Variable | Zweck |
-|---|---|
-| `GITHUB_REPO` | Ziel-Repository, z. B. `Vxlancity/Team-Panel` |
-| `GITHUB_TOKEN` | Token mit Schreibrecht für Issues (`issues:write` oder `repo`) |
+Oben im Tab steht außerdem die Bitte um einen **Stern** auf GitHub (`…/stargazers`) –
+ein Stern hilft, dass andere das Projekt finden; derselbe Link steht auch in der
+Issue-Anleitung.
 
-Das Panel legt die Labels `idea` und `question` bei Bedarf selbst an. Fehlt der Token oder
-ist das Repository für ihn nicht erreichbar (401/404), zeigt der Tab eine Setup-Meldung und
-deaktiviert das Absenden. Bei anderen GitHub-Fehlern – etwa einem Token mit nur Leserecht –
-schlägt das Absenden mit einer klaren Meldung fehl; Titel und Beschreibung bleiben dabei im
-Formular erhalten. Der Token wird nie an den Browser ausgeliefert.
-Ist das Repository öffentlich, warnt der Tab ausdrücklich vor der Veröffentlichung von
-Titel, Beschreibung, Panel-URL, Anzeigename und Benutzername; der Knopf heißt dann
-**Öffentlich posten**.
-
-Jedes Mitglied findet im Tab eine Anleitung (**Anleitung: Issue erstellen**, im Panel als
-Knopf oben rechts und als aufklappbare Karte). Sie erklärt Schritt für Schritt: GitHub
-öffnen, Titel und Beschreibung formulieren, Label `idea` setzen, **Submit new issue** und den
-Link im Team teilen – mit Direktlinks zu `…/issues/new` und `…/issues`. Fehlt der Token,
-nennt die Anleitung den direkten Weg über GitHub (Eintrag erscheint dann nicht im Panel).
+Ein GitHub-Token braucht der Tab dafür nicht mehr; ein fehlendes GitHub-Konto ist kein
+Problem, die Idee kann direkt ans Team gehen.
 
 ## Administration
 

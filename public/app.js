@@ -13,10 +13,6 @@ const state = {
   teamsData: [],
   membersData: [],
   meetingsData: [],
-  questionsData: [],
-  questionsPosting: null,
-  questionsError: "",
-  questionDraft: null,
   update: null,
   maintenance: false,
   auth: null,
@@ -36,7 +32,6 @@ async function api(path, options = {}) {
   if (!res.ok) {
     if (res.status === 401 && state.me) {
       state.me = null;
-      state.questionDraft = null;
       renderLogin();
     }
     // Server-Fehler tragen ihre Erklärung in `message` (Update) oder `error`.
@@ -513,8 +508,6 @@ function renderLogin() {
                 body: { username: formEl.username.value, password: formEl.password.value },
               });
               state.me = member;
-              state.questionDraft = null;
-              state.questionsError = "";
               if (state.auth) state.auth.setup_needed = false;
               await loadBoot();
               const pending = takePendingView();
@@ -625,8 +618,6 @@ function renderSetup() {
             },
           });
           state.me = created;
-          state.questionDraft = null;
-          state.questionsError = "";
           if (state.auth) {
             state.auth.setup_needed = false;
             state.auth.panel_name = created.panel_name;
@@ -784,18 +775,6 @@ async function loadMeetings() {
   state.meetingsData = data.meetings;
 }
 
-async function loadQuestions() {
-  try {
-    const data = await api("/questions");
-    state.questionsData = data.questions || [];
-    state.questionsPosting = data.posting || null;
-    state.questionsError = "";
-  } catch (err) {
-    state.questionsError = err.message;
-    throw err;
-  }
-}
-
 /* ---------------- URLs ---------------- */
 
 /**
@@ -836,6 +815,7 @@ function syncViewUrl() {
 }
 
 const FALLBACK_QUESTION_REPO = "Vxlancity/Team-Panel";
+const ISSUE_GUIDE_ID = "issue-guide";
 const PENDING_VIEW_KEY = "tp_pending_view";
 const PENDING_VIEW_COOKIE = "tp_pending_view";
 
@@ -893,22 +873,11 @@ function takePendingView() {
   return fromCookie;
 }
 
-async function openQuestionsView() {
-  state.view = "questions";
-  syncViewUrl();
-  try {
-    await loadQuestions();
-  } catch {
-    // Der Fehler steht in state.questionsError und wird in der Ansicht gezeigt.
-  }
-}
-
 /** Öffnet eine Ansicht, die über ihre URL aufgerufen wurde (Start oder Vor/Zurück). */
 async function openView(view) {
   state.view = view || "dashboard";
   syncViewUrl();
   try {
-    if (view === "questions") await loadQuestions();
     if (view === "teams") await loadTeams();
     if (view === "meetings") await loadMeetings();
     if (view === "members") await loadMembers();
@@ -976,7 +945,6 @@ const NAV = [
   { id: "todos", icon: "todos", label: "Aufgaben" },
   { id: "teams", icon: "teams", label: "Teamprofile" },
   { id: "meetings", icon: "meetings", label: "Besprechungen" },
-  { id: "questions", icon: "questions", label: "Fragen" },
   { id: "members", icon: "members", label: "Mitglieder" },
   { id: "settings", icon: "settings", label: "Einstellungen", ownerOnly: true },
   { id: "admin", icon: "update", label: "Admin", ownerOnly: true },
@@ -1013,10 +981,6 @@ function sidebar() {
             if (item.id === "todos") await reload();
             if (item.id === "teams") { await loadTeams(); render(); }
             if (item.id === "meetings") { await loadMeetings(); render(); }
-            if (item.id === "questions") {
-              try { await loadQuestions(); } catch { /* Fehler wird in der Ansicht gezeigt. */ }
-              render();
-            }
             if (item.id === "members") { await loadMembers(); render(); }
             if (item.id === "settings") { await loadSettings(); render(); }
             if (item.id === "admin") { await loadAdmin(); render(); }
@@ -1077,8 +1041,6 @@ function sidebar() {
             await api("/logout", { method: "POST" });
             state.me = null;
             state.boot = null;
-            state.questionDraft = null;
-            state.questionsError = "";
             try { sessionStorage.removeItem(PENDING_VIEW_KEY); } catch { /* ignorieren */ }
             clearPendingCookie();
             await loadAuthConfig();
@@ -1098,7 +1060,7 @@ const VIEW_EYEBROW = {
   todos: "TEAMPANEL · AUFGABEN",
   teams: "TEAMPANEL · GRUPPEN",
   meetings: "TEAMPANEL · BESPRECHUNGEN",
-  questions: "TEAMPANEL · FRAGEN",
+  questions: "TEAMPANEL · IDEEN",
   members: "TEAMPANEL · MITGLIEDER",
   settings: "TEAMPANEL · EINSTELLUNGEN",
   update: "TEAMPANEL · SYSTEM",
@@ -1126,18 +1088,6 @@ function topbar(title, actions = []) {
   );
 }
 
-const ISSUE_GUIDE_ID = "issue-guide";
-
-function openIssueGuide(ev) {
-  ev?.preventDefault();
-  // Scrollen statt neu rendern – der Entwurf im Formular bleibt dabei erhalten.
-  const guide = document.getElementById(ISSUE_GUIDE_ID);
-  if (!guide) return;
-  guide.open = true;
-  guide.scrollIntoView({ behavior: "smooth", block: "center" });
-  guide.focus({ preventScroll: true });
-}
-
 function render() {
   if (!state.me) return renderLogin();
   const view = state.view;
@@ -1146,7 +1096,7 @@ function render() {
     : view === "meetings"
       ? [el("button", { class: "primary", onclick: () => openCreateMeeting() }, "+ Besprechung")]
       : view === "questions"
-        ? [el("button", { class: "ghost", onclick: openIssueGuide }, "Anleitung: Issue erstellen")]
+        ? [el("a", { class: "ghost", href: "https://github.com/" + FALLBACK_QUESTION_REPO + "/issues/new", target: "_blank", rel: "noopener noreferrer" }, "Issue erstellen ↗")]
         : [];
 
   const title = {
@@ -1155,7 +1105,7 @@ function render() {
     todos: "Aufgaben",
     teams: "Teamprofile",
     meetings: "Besprechungen",
-    questions: "Fragen & Ideen",
+    questions: "Ideen",
     about: "Über TeamPanel",
     members: "Mitglieder",
     settings: "Einstellungen",
@@ -2645,239 +2595,88 @@ function openCreateMeeting() {
   render();
 }
 
-/* ---------------- Fragen & Ideen ---------------- */
+/* ---------------- Ideen & GitHub-Issues ---------------- */
 
+/** Statt Fragen im Panel: Anleitung, wie eine Panel-Idee als GitHub-Issue landet. */
 function questionsView() {
-  const questions = state.questionsData || [];
-  const posting = state.questionsPosting;
-  const configured = Boolean(posting?.configured);
-  const loadError = state.questionsError;
-  const isPublic = configured && posting?.repo_private === false;
-  const visibilityUnknown = configured && posting?.repo_private === null;
-  const submitLabel = isPublic ? "Öffentlich posten" : "Frage posten";
+  return el("div", { class: "grid", style: "gap:20px" }, questionsStarCard(), el("div", { class: "grid cols-2" }, questionsGuideCard(), questionsIdeaCard()));
+}
 
-  const draft = state.questionDraft || {};
-  const titleInput = el("input", {
-    id: "question-title",
-    maxlength: "120",
-    placeholder: "z. B. Wie sollen wir neue Mitglieder einarbeiten?",
-    autocomplete: "off",
-    value: draft.title || "",
-  });
-  const bodyInput = el("textarea", {
-    id: "question-body",
-    maxlength: "4000",
-    placeholder: "Kontext, warum es wichtig ist, und was du dir wünschst …",
-    value: draft.body || "",
-  });
-  const submit = el("button", { class: "primary", type: "submit" }, submitLabel);
-  if (!configured || loadError) submit.disabled = true;
-
-  const form = el(
-    "form",
-    {
-      onsubmit: async (ev) => {
-        ev.preventDefault();
-        const title = titleInput.value.trim();
-        const description = bodyInput.value.trim();
-        // Der Toast rendert das Panel neu – der Entwurf überlebt den Fehler.
-        state.questionDraft = { title, body: description };
-        if (title.length < 3 || title.length > 120) {
-          toast("Der Titel braucht 3–120 Zeichen.", true);
-          setTimeout(() => document.getElementById("question-title")?.focus(), 0);
-          return;
-        }
-        if (description.length < 5 || description.length > 4000) {
-          toast("Die Beschreibung braucht 5–4000 Zeichen.", true);
-          setTimeout(() => document.getElementById("question-body")?.focus(), 0);
-          return;
-        }
-        submit.disabled = true;
-        submit.textContent = "Wird gesendet …";
-        try {
-          await api("/questions", { method: "POST", body: { title, body: description } });
-        } catch (err) {
-          toast(err.message, true);
-          submit.disabled = false;
-          submit.textContent = submitLabel;
-          return;
-        }
-        state.questionDraft = null;
-        titleInput.value = "";
-        bodyInput.value = "";
-        try {
-          await loadQuestions();
-        } catch {
-          // Die Frage ist angelegt; die Liste lädt beim nächsten Öffnen nach.
-        }
-        render();
-        toast("Frage angelegt und als GitHub-Issue gespeichert.");
-      },
-    },
-    field("Titel", titleInput),
-    field("Beschreibung", bodyInput),
-    el(
-      "div",
-      { class: "question-actions" },
-      el("span", { class: "small muted" }, "Titel 3–120 Zeichen · Beschreibung 5–4000 Zeichen"),
-      submit,
+/** Bitte um einen Stern: hilft dem Projekt sichtbar zu werden. */
+function questionsStarCard() {
+  const repo = FALLBACK_QUESTION_REPO;
+  const repoBase = "https://github.com/" + repo;
+  return el("div", { class: "card star-card" },
+    el("div", { class: "star-copy" },
+      el("span", { class: "eyebrow" }, "HILFT DEM PROJEKT"),
+      el("h2", {}, "Star geben"),
+      el("p", { class: "muted small", style: "margin:0" },
+        "Ein Stern auf GitHub hilft, dass andere das Panel finden und es weiterentwickelt wird. Klicken, Sternchen setzen – fertig."),
     ),
-  );
-
-  const formCard = el(
-    "div",
-    { class: "card" },
-    el(
-      "div",
-      { class: "spread", style: "margin-bottom:12px" },
-      el("h2", { style: "margin:0" }, "Frage stellen"),
-      el(
-        "span",
-        { class: "pill " + (configured ? "assigned" : "waiting"), title: posting?.reason || "GitHub-Zugriff ist konfiguriert." },
-        configured ? "GitHub verbunden" : "GitHub fehlt",
-      ),
-    ),
-    configured
-      ? el("p", { class: "muted small", style: "margin:0 0 14px" },
-          "Deine Frage wird sofort als GitHub-Issue gespeichert. Dort kann das Team antworten und diskutieren.")
-      : el("div", { class: "notice warn", style: "padding:12px 14px;margin-bottom:14px" },
-          el("div", { class: "small" },
-            posting?.reason || (loadError ? "Der GitHub-Status konnte nicht geladen werden." : "Der GitHub-Status wird geladen …")),
-          el("div", { class: "small muted", style: "margin-top:6px" },
-            "Nötig: ", el("code", {}, "GITHUB_TOKEN"),
-            " mit Schreibrecht für Issues (issues:write oder repo) und ", el("code", {}, "GITHUB_REPO"), ".")),
-    isPublic
-      ? el("div", { class: "notice warn", style: "padding:12px 14px;margin-bottom:14px" },
-          el("div", { class: "small" },
-            el("b", {}, "Dieses Repository ist öffentlich. "),
-            "Titel, Beschreibung, Panel-URL, Anzeigename und Benutzername erscheinen auf GitHub. Poste keine vertraulichen Inhalte."))
-      : null,
-    visibilityUnknown
-      ? el("div", { class: "notice warn", style: "padding:12px 14px;margin-bottom:14px" },
-          el("div", { class: "small" },
-            "Die Sichtbarkeit des Repositories konnte nicht geprüft werden. Prüfe vor dem Posten, ob es öffentlich ist."))
-      : null,
-    form,
-  );
-
-  const howCard = questionsGuideCard(posting, loadError);
-
-  const listCard = el(
-    "div",
-    { class: "card" },
-    el("div", { class: "spread", style: "margin-bottom:14px" },
-      el("h2", { style: "margin:0" }, loadError ? "Fragen" : "Fragen (" + questions.length + ")"),
-      questions.length ? el("span", { class: "small muted" }, "Neueste zuerst") : null),
-    questions.length
-      ? el("div", { class: "question-list" }, ...questions.map(questionCard))
-      : el("div", { class: "empty" }, loadError ? "Fragen konnten nicht geladen werden." : "Noch keine Frage. Stell die erste."),
-  );
-
-  return el("div", { class: "grid", style: "gap:20px" },
-    loadError
-      ? el("div", { class: "notice warn", style: "padding:14px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap" },
-          el("div", { style: "flex:1;min-width:0" },
-            el("div", { class: "small" }, el("b", {}, "Fragen konnten nicht geladen werden.")),
-            el("div", { class: "small muted", style: "margin-top:4px" }, loadError)),
-          el("button", {
-            class: "small",
-            onclick: async () => {
-              try { await loadQuestions(); } catch { /* Fehler bleibt sichtbar. */ }
-              render();
-            },
-          }, "Erneut laden"))
-      : null,
-    el("div", { class: "grid cols-2" }, formCard, howCard),
-    listCard,
+    el("a", { class: "button primary star-button", href: repoBase, target: "_blank", rel: "noopener noreferrer" },
+      "★ Auf GitHub Stern geben"),
   );
 }
 
-function questionsGuideCard(posting, loadError) {
-  const repo = posting?.repo || FALLBACK_QUESTION_REPO;
-  const repoBase = "https://github.com/" + repo;
+/** Was eine gute Panel-Idee mitbringt, damit daraus eine machbare Aufgabe wird. */
+function questionsIdeaCard() {
+  return el("div", { class: "card" },
+    el("h2", {}, "Eine gute Panel-Idee"),
+    el("p", { class: "muted small" },
+      "In einem Issue liegt am Ende ein Umsetzungsplan – lieber eine klare Idee als eine große Sammlung."),
+    el("div", { class: "stack small" },
+      ...[
+        ["Was fehlt dir?", "Zum Beispiel: Aufgaben sollen einem Team zugewiesen werden können."],
+        ["Warum ist es wichtig?", "Was ist heute nervig oder geht nicht? Ein Beispiel aus dem Alltag hilft mehr als eine Beschreibung."],
+        ["Wo ist es?", "Welcher Tab oder Knopf – etwa Admin → Update, Aufgaben oder Mitglieder."],
+        ["Was soll nachher passieren?", "In einem Satz: was sich ändern soll und was gleich bleiben muss."],
+        ["Wie groß ist es?", "Kleine Fixes sind sofort machbar, größere Ideen lieber als eigene Idee aufmachen."],
+      ].map(([head, text]) => el("div", { class: "guide-step" }, el("b", {}, head + " "), text)),
+    ),
+    el("div", { class: "small muted", style: "margin-top:14px" },
+      "Kein GitHub-Konto? Dann gib die Idee direkt an das Team weiter – das Team trägt sie im Issue ein."),
+  );
+}
 
-  // Ohne Token kann das Panel nichts anlegen – dann der direkte Weg in GitHub.
-  const manualSteps = !posting?.configured && !loadError
-    ? [
-        "Das Panel kann gerade nicht selbst posten (GitHub-Zugriff fehlt). Öffne dann das Formular direkt auf GitHub und wähle das Label idea – im Panel erscheint dieser Eintrag dann nicht automatisch.",
-      ]
-    : [];
+/** Anleitung, wie aus einer Panel-Idee ein GitHub-Issue wird. */
+function questionsGuideCard() {
+  const repo = FALLBACK_QUESTION_REPO;
+  const repoBase = "https://github.com/" + repo;
 
   const guide = el(
     "details",
-    { class: "question-guide", id: ISSUE_GUIDE_ID },
-    el("summary", {}, "Anleitung: Issue erstellen"),
+    { class: "question-guide" },
+    el("summary", {}, "Anleitung: Issue auf GitHub erstellen"),
     el("div", { class: "question-guide-body" },
       el("div", { class: "stack small" },
-        el("div", { class: "muted" }, "So erstellst du ein Issue auf GitHub, Schritt für Schritt:"),
+        el("div", { class: "muted" }, "Eine Idee fürs Panel ist ein GitHub-Issue. So legst du es an:"),
         ...[
-          ["1.", "Melde dich bei GitHub an und öffne das Issue-Formular."],
-          ["2.", "Titel: eine kurze Frage oder Idee in einem Satz. Beschreibung: Kontext, warum es wichtig ist, und was du dir wünschst."],
-          ["3.", "Wähle rechts im Formular unter Labels den Eintrag idea – damit das Team die Frage findet."],
-          ["4.", "Klicke auf Submit new issue. GitHub öffnet das neue Issue und gibt ihm eine Nummer, etwa #12."],
-          ["5.", "Teile den Link zum Issue im Team, damit alle antworten können."],
+          ["1.", "Melde dich bei GitHub an und öffne das Issue-Formular (Knopf unten)."],
+          ["2.", "Titel in einem Satz, z. B. „Board-Filter soll nach Reload bleiben“."],
+          ["3.", "Beschreibung: Was fehlt, wo im Panel, und was nachher passieren soll – gern mit Beispiel."],
+          ["4.", "Rechts unter Labels idea und question wählen, damit das Team die Idee findet."],
+          ["5.", "Submit new issue klicken. GitHub vergibt eine Nummer, etwa #12 – den Link ins Team teilen."],
         ].map(([step, text]) => el("div", { class: "guide-step" }, el("b", {}, step + " "), text)),
-        ...manualSteps.map((text) => el("div", { class: "guide-step" }, text)),
-        el("div", { class: "muted" }, "Tipp: Beantworte in der Beschreibung drei Punkte – Was möchtest du? Warum ist es wichtig? Was muss dabei beachtet werden?"),
+        el("div", { class: "muted" }, "Im Issue geht es weiter: Antworten des Teams, die Entscheidung und der Link zum fertigen Stand."),
       ),
+      el("div", { class: "muted small", style: "margin-top:10px" },
+        "Wenn dir das Panel hilft: auf der GitHub-Seite einen ★ Stern geben – das hilft bei der Verbreitung."),
       el("div", { class: "guide-links" },
         el("a", { class: "chip", href: repoBase + "/issues/new", target: "_blank", rel: "noopener noreferrer" }, "Issue direkt auf GitHub erstellen"),
-        el("a", { class: "chip", href: repoBase + "/issues", target: "_blank", rel: "noopener noreferrer" }, "Alle Issues ansehen")),
+        el("a", { class: "chip", href: repoBase + "/issues", target: "_blank", rel: "noopener noreferrer" }, "Alle Issues ansehen"),
+        el("a", { class: "chip", href: repoBase, target: "_blank", rel: "noopener noreferrer" }, "★ Stern geben")),
     ),
   );
 
   return el(
     "div",
     { class: "card" },
-    el("h2", {}, "So läuft es"),
-    el("div", { class: "stack small muted" },
-      el("div", {}, "1. Du formulierst die Frage hier im Panel."),
-      el("div", {}, "2. Das Panel legt sie als GitHub-Issue mit den Labels idea und question an."),
-      el("div", {}, "3. Antworten und Diskussion laufen im Issue; im Panel bleibt die Frage sichtbar."),
-    ),
+    el("h2", {}, "Panel-Idee als Issue"),
+    el("p", { class: "muted small" },
+      "Was am Panel fehlt oder nervt, kommt als Issue ins Repository – dort wird es beantwortet und umgesetzt."),
     guide,
     el("div", { class: "small muted", style: "margin-top:14px" },
       "Repository: ", el("code", {}, repo)),
-    el("div", { class: "small muted", style: "margin-top:8px" },
-      "Jedes angemeldete Mitglied kann Fragen stellen und alle Fragen lesen. Der Autor ist der angemeldete Panel-Account."),
-  );
-}
-
-function questionCard(question) {
-  return el(
-    "article",
-    { class: "question-item" },
-    el(
-      "div",
-      { class: "question-top" },
-      el(
-        "div",
-        { class: "grow" },
-        el("div", { class: "question-title" }, question.title),
-        el(
-          "div",
-          { class: "question-meta" },
-          el("span", { class: "avatar avatar-mini" }, initials(question.author)),
-          el("span", {}, question.author),
-          el("span", { "aria-hidden": "true" }, "·"),
-          el("span", {}, when(question.created_at)),
-        ),
-      ),
-      question.issue_url
-        ? el(
-            "a",
-            {
-              class: "chip",
-              href: question.issue_url,
-              target: "_blank",
-              rel: "noopener noreferrer",
-              title: "Issue #" + question.issue_number + " auf GitHub öffnen",
-            },
-            "GitHub #" + question.issue_number,
-          )
-        : null,
-    ),
-    el("p", { class: "question-body" }, question.body),
   );
 }
 
@@ -3522,7 +3321,7 @@ function aboutView() {
           aboutPoint("board", "Board und Aufgaben", "Kanban-Board mit Drag & Drop, eigene To-dos, eine Warteliste für Owners und die Zuweisung an Personen oder Gruppen – inklusive Fälligkeiten, Labels, Checklisten und blockierenden Abhängigkeiten."),
           aboutPoint("teams", "Teamprofile", "Wer gehört zu welcher Gruppe? Teamprofile bündeln Mitglieder, damit die richtige Arbeit bei den richtigen Leuten landet."),
           aboutPoint("meetings", "Besprechungen", "Termine planen und festhalten, was beschlossen wurde – ohne das Protokoll in einem zweiten Werkzeug zu suchen."),
-          aboutPoint("questions", "Fragen und Ideen", "Jede Frage aus dem Team wird als GitHub-Issue gespiegelt. Da, wo dein Team ohnehin arbeitet, und mit einer Anleitung im Tab."),
+          aboutPoint("questions", "Ideen fürs Panel", "Was am Panel fehlt, wird als GitHub-Issue eingetragen – mit einer Schritt-für-Schritt-Anleitung im Tab Ideen."),
           aboutPoint("update", "Update-Check", "Das Panel schaut selbst nach, ob es eine neue Version gibt, und sichert vor dem Update die Datenbank."),
           aboutPoint("inbox", "Anmeldung wie im Team", "Discord-Login für den eigenen Server, lokale Konten als Fallback. Kein Passwort-Zoo für alle."),
         ),
@@ -3557,12 +3356,12 @@ function aboutView() {
       el("h2", {}, "Ehrlich gesagt"),
       el("div", { class: "about-text" },
         el("p", {}, "TeamPanel ist kein fertiges Produkt mit Support-Vertrag. Es ist ein Panel, das für ein konkretes Team gebaut wird und mit ihm wächst. Wer es nutzt, sollte einen Server bedienen können – eine Bun-Installation im Pterodactyl-Egg oder ein kleiner Root-Server reicht."),
-        el("p", {}, "Das GitHub von Fragen nutzt die ohnehin vorhandene Infrastruktur. Der Token für den Fragen-Tab muss auf dem Server gesetzt sein; ohne ihn bleibt der Tab lesbar, aber das Posten wird über die Anleitung direkt auf GitHub erledigt."),
+        el("p", {}, "Ideen für das Panel laufen über das GitHub-Repository: Der Tab Ideen erklärt Schritt für Schritt, wie daraus ein Issue wird – dort wird es beantwortet und umgesetzt."),
         el("p", {}, "Wie viele Server das Panel nutzen, zählt jeder Server anonym mit: einmal pro Tag eine Zufalls-Kennung und die Version, keine IP, keine Adresse, keine Namen. Mit INSTALL_STATS_OPT_OUT=1 lässt sich das abschalten."),
       ),
       el("div", { class: "inline", style: "margin-top:14px" },
         el("a", { class: "chip", href: "https://github.com/" + FALLBACK_QUESTION_REPO, target: "_blank", rel: "noopener noreferrer" }, "Quellcode auf GitHub"),
-        el("button", { class: "chip", onclick: () => openView("questions") }, "Zu Fragen & Ideen"),
+        el("button", { class: "chip", onclick: () => openView("questions") }, "Zu Ideen"),
       ),
     ),
     el("div", { class: "credit" }, "Made by ", creditLine()),
