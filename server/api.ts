@@ -262,10 +262,12 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   }
 
   // Wartungsseite: läuft ohne Login (der Prozess startet gerade neu), aber nur mit dem Token aus der Update-Antwort.
+  // Nach dem Neustart hat der laufende Prozess oft noch keinen Lauf im Speicher – dann
+  // kommt 200 mit leerem Status, damit die Seite einen Start-Knopf anbietet statt zu hängen.
   if (parts[0] === "update" && parts[1] === "status" && method === "GET") {
     const token = new URL(req.url).searchParams.get("t") || "";
     const status = maintenanceForToken(token);
-    if (!status) return json({ error: "Unbekannter Update-Lauf." }, 404);
+    if (!status) return json({ error: "Für diesen Link läuft gerade kein Update." }, 200, { "cache-control": "no-store" });
     return json(status, 200, { "cache-control": "no-store" });
   }
 

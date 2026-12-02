@@ -266,7 +266,9 @@ async function detectGitTarget(): Promise<GitTarget> {
   }
 
   const branch = await currentBranch();
-  const fetched = await run(["git", "fetch", "--quiet", "--prune", "origin"], ROOT, 60_000);
+  // Tags werden zusätzlich geforced: liegt lokal ein Tag mit anderem Inhalt (z. B. umgesetzt
+  // oder von einem Wechsel übrig), scheitert sonst der ganze fetch – und damit jedes Update.
+  const fetched = await run(["git", "fetch", "--quiet", "--prune", "origin", "+refs/tags/*:refs/tags/*"], ROOT, 60_000);
   if (!fetched.ok) {
     return { ok: false, version: null, ref: branch ? `origin/${branch}` : null, reason: `git fetch fehlgeschlagen: ${fetched.err || fetched.out}` };
   }
@@ -963,7 +965,8 @@ export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
     };
   }
 
-  const check = await run(["git", "fetch", "--all", "--tags", "--prune"], ROOT, 120_000);
+  // Ein lokaler Tag mit abweichendem Inhalt würde den fetch sonst abbrechen ("would clobber existing tag").
+  const check = await run(["git", "fetch", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"], ROOT, 120_000);
   if (!check.ok) {
     return {
       ok: false, message: `git fetch fehlgeschlagen: ${check.err || check.out}`,
@@ -1090,8 +1093,11 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
     const beforeSha = before.out.trim();
 
     if (tag) {
-      const checkout = await run(["git", "checkout", "--detach", tag], ROOT, 120_000);
-      if (!checkout.ok) throw new UpdateFailure("Versionsstand wechseln", `${tag} konnte nicht ausgecheckt werden: ${checkout.err || checkout.out}`);
+      // Nur Dateien umstellen, nicht den Branch loslassen: `checkout --detach` schreibt sonst
+      // Laufzeitdaten (z. B. data/panel.db) über die offene Datenbank – auf Windows mit
+      // „unable to unlink data/panel.db“ und danach auch kein Rollback mehr.
+      const checkout = await run(["git", "reset", "--hard", `refs/tags/${tag}`], ROOT, 120_000);
+      if (!checkout.ok) throw new UpdateFailure("Versionsstand wechseln", `${tag} konnte nicht ausgecheckt werden: ${(checkout.err || checkout.out || "").slice(0, 500)}`);
       flow.step("Versionsstand wechseln", `v${tagVersion} (${tag})`);
     } else {
       const pull = await run(["git", "pull", "--ff-only"], ROOT, 120_000);
@@ -1111,10 +1117,14 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
     const different = after.ok && after.out.trim() !== beforeSha;
     const rollbackToPrevious = async (why: string) => {
       flow.failStep("Assets neu bauen und prüfen", why);
-      // Zurück auf den Stand vor dem Wechsel. Ein Tag-Checkout lässt sich nicht
-      // immer direkt als Datei-Stand zurücksetzen – deshalb reset (HEAD bleibt am Branch).
+      // Zurück auf den Stand vor dem Wechsel; der Report sagt ehrlich, ob das geklappt hat.
       const rollback = await run(["git", "reset", "--hard", beforeSha], ROOT, 60_000);
-      flow.failStep("Versionsstand wechseln", rollback.ok ? "zurückgerollt" : `Rollback fehlgeschlagen: ${rollback.err}`);
+      if (rollback.ok) {
+        flow.failStep("Versionsstand wechseln", "zurückgerollt");
+        return true;
+      }
+      flow.failStep("Versionsstand wechseln", `Rollback fehlgeschlagen: ${(rollback.err || rollback.out || "").slice(0, 300)}`);
+      return false;
     };
 
     // ---------- 4. Abhängigkeiten ----------
@@ -1127,8 +1137,8 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
       if (!install.ok) {
         const detail = (install.err || install.out || "").slice(0, 600);
         flow.failStep("Abhängigkeiten installieren", detail);
-        await rollbackToPrevious("Abhängigkeiten konnten nicht installiert werden.");
-        flow.finish(false, `Abhängigkeiten konnten nicht installiert werden – das Panel wurde zurückgerollt. Details: ${detail}`, true);
+        const back = await rollbackToPrevious("Abhängigkeiten konnten nicht installiert werden.");
+        flow.finish(false, `Abhängigkeiten konnten nicht installiert werden – ${back ? "das Panel wurde zurückgerollt" : "der Rückbau ist fehlgeschlagen, bitte neu starten"}. Details: ${detail}`, back);
         return;
       }
       flow.step("Abhängigkeiten installieren", bunCheck.ok ? "bun install" : "npm install");
@@ -1146,10 +1156,16 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
     // ---------- 5. Assets neu bauen und prüfen ----------
     const build = await buildAssets(ROOT);
     if (!build.ok) {
-      await rollbackToPrevious(build.error || "Assets bauen fehlgeschlagen.");
+      const back = await rollbackToPrevious(build.error || "Assets bauen fehlgeschlagen.");
       // Der vorherige Stand wird wieder gebaut, damit auch er einen gültigen Build hat.
       const rebuilt = await buildAssets(ROOT);
-      flow.finish(false, `${build.error || "Assets bauen fehlgeschlagen."} Das Panel wurde auf v${from} zurückgerollt${rebuilt.ok ? " (Assets neu gebaut)" : ""}.`, true);
+      flow.finish(
+        false,
+        back
+          ? `${build.error || "Assets bauen fehlgeschlagen."} Das Panel wurde auf v${from} zurückgerollt${rebuilt.ok ? " (Assets neu gebaut)" : ""}.`
+          : `${build.error || "Assets bauen fehlgeschlagen."} Der Rückbau auf v${from} ist fehlgeschlagen – bitte den Server neu starten und den Stand prüfen.`,
+        back,
+      );
       return;
     }
     flow.step("Assets neu bauen und prüfen", build.summary[build.summary.length - 1] || "ok");

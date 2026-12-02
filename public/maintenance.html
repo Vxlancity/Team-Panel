@@ -102,6 +102,11 @@
       var q = new URLSearchParams(location.search);
       var token = q.get("t") || "";
       if (q.get("name")) document.getElementById("panel-name").textContent = q.get("name");
+      // Der Button auf der Update-Seite startet den Lauf schon; die Seite bietet nur
+      // dann einen eigenen Start an, wenn sie direkt (ohne laufenden Lauf) geöffnet wird.
+      if (q.get("start")) {
+        fetch("/api/update/install", { method: "POST", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" }).catch(function () {});
+      }
       var started = Date.now();
       var last = null;
       var wasUp = false;
@@ -159,6 +164,13 @@
           return;
         }
 
+        if (status.state !== "running" && !status.token) {
+          // Noch kein Lauf: entweder wartet der Server auf den Start, oder es läuft schon
+          // ein anderer (Timeout). Ein Knopf ersetzt das Raten.
+          showStart(status.error || null);
+          return;
+        }
+
         if (status.state === "ready") {
           finished = true;
           document.getElementById("title").textContent = "Update fertig";
@@ -167,12 +179,46 @@
         }
       }
 
+      function showStart(message) {
+        var old = document.getElementById("start-block");
+        if (old) { if (message) old.querySelector(".hint").textContent = message; return; }
+        var box = document.createElement("div");
+        box.id = "start-block";
+        var hint = document.createElement("p");
+        hint.className = "hint";
+        hint.textContent = message || "Noch kein Update gestartet.";
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = "Update starten";
+        btn.style.marginTop = "12px";
+        btn.onclick = function () {
+          btn.disabled = true;
+          btn.textContent = "Gestartet…";
+          fetch("/api/update/install", { method: "POST", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" })
+            .then(function (res) { return res.json(); })
+            .then(function (data) {
+              if (data && data.maintenance_url) { location.replace(data.maintenance_url); return; }
+              hint.textContent = (data && (data.message || data.error)) || "Der Start ist fehlgeschlagen.";
+              btn.disabled = false;
+              btn.textContent = "Update starten";
+            })
+            .catch(function () {
+              hint.textContent = "Server nicht erreichbar – bitte erneut versuchen.";
+              btn.disabled = false;
+              btn.textContent = "Update starten";
+            });
+        };
+        box.append(hint, btn);
+        document.querySelector(".card").append(box);
+      }
+
       function poll() {
         var ctl = new AbortController();
         var timer = setTimeout(function () { ctl.abort(); }, 6000);
         fetch("/api/update/status?t=" + encodeURIComponent(token), { cache: "no-store", signal: ctl.signal })
           .then(function (res) { clearTimeout(timer); return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
           .then(function (r) {
+            if (r.ok && r.data && !r.data.state) { showStart(r.data.error || null); return; }
             if (!r.ok || !r.data || !r.data.state) return;
             wasUp = true;
             render(r.data);
