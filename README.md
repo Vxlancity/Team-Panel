@@ -128,6 +128,33 @@ Der Ablauf: Discord-Login → Rücksprung ins Panel → Prüfung der Server-Mitg
 den OAuth-Scope `guilds` → Konto anlegen bzw. verknüpfen → Session. Wer nicht auf dem
 freigegebenen Server ist, wird abgewiesen. Ein Bot muss dafür nicht im Server sein.
 
+### Discord-Anmeldung im Panel einrichten
+
+Die Werte lassen sich direkt im Panel eintragen: **Admin → Discord-Anmeldung (OAuth)**. Dort
+stehen auch die exakte Redirect-URL zum Kopieren und ein Formular für Client-ID, Secret,
+Redirect-URL, Server-ID und optional die Owner-Discord-ID. Änderungen gelten sofort – kein
+Neustart nötig. Egg-Variablen (`DISCORD_*`) haben immer Vorrang vor den Panel-Werten.
+
+Das Client-Secret wird **verschlüsselt** in der Datenbank abgelegt und nie wieder angezeigt.
+Dafür muss einmalig `TEAMPANEL_SECRET` (beliebige lange Zufallszeichenkette) im Egg bzw. in der
+`.env` gesetzt sein; ohne diesen Schlüssel lässt sich nur `DISCORD_CLIENT_SECRET` aus der
+Umgebung verwenden. „Gespeicherte Discord-Daten löschen“ entfernt nur die Panel-Werte.
+
+## Administration
+
+**Admin** (nur Owner) bündelt die Verwaltung:
+
+- **Update**: installierte Version, Update-Ziel, Changelog und der Knopf **Update installieren**.
+  „Update verfügbar“ heißt, dass der Upstream-Branch (bzw. ein Release) neuer ist als die
+  installierte `version` in `package.json`.
+- **Discord-Anmeldung**: OAuth wie oben beschrieben.
+- **Discord-Bot**: angekündigt, noch nicht eingebaut – der Bereich zeigt nur, was geplant ist.
+
+## Hintergrund: `bun run index.js`
+
+FeatherPanel/Pterodactyl starten mit `bun run index.js bun runtime.ts`. `index.js` startet das
+Panel in diesem Fall selbst; der Hinweis „TeamPanel braucht Bun“ erscheint nur, wenn Bun fehlt.
+
 Bestehende Konten verknüpfst du unter **Einstellungen → Anmeldung → Discord verknüpfen**.
 Aktiviere Discord auf einem bestehenden Panel deshalb erst, nachdem du dein Konto verknüpft
 hast – oder setze `DISCORD_OWNER_ID` auf deine Discord-User-ID. Eine falsche Verknüpfung

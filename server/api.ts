@@ -8,7 +8,8 @@ import { panelName, setSetting, setupNeeded } from "./settings.ts";
 import {
   authorizeUrl, createOAuthState, discordConfig, DiscordError, exchangeCode, fetchDiscordGuilds,
   fetchDiscordUser, findOrCreateDiscordMember, isInGuild, linkDiscord, passwordLoginEnabled,
-  takeOAuthState,
+  takeOAuthState, canStoreDiscordSecret, clearDiscordConfig, discordLoginAllowed, discordSecretSource,
+  discordSetting, saveDiscordConfig,
 } from "./discord.ts";
 import {
   addChecklistItem, addComment, addDependency, assign, canDeleteTask, canEditInfoTask, canEditTask,
@@ -61,6 +62,40 @@ function redirect(location: string, cookies: string[] = []): Response {
 function requestToday(req: Request): string {
   const value = new URL(req.url).searchParams.get("today") || "";
   return isValidDueDate(value) ? value : todayIso();
+}
+
+/** Öffentlicher Callback, den der Owner im Discord Developer Portal einträgt. */
+function suggestedRedirect(req: Request): string {
+  const proto = (req.headers.get("x-forwarded-proto") || new URL(req.url).protocol.replace(":", "")).split(",")[0].trim();
+  const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || new URL(req.url).host).split(",")[0].trim();
+  const safeProto = proto === "https" || proto === "http" ? proto : "https";
+  return `${safeProto}://${host}/api/auth/discord/callback`;
+}
+
+/** Stand der Discord-Anmeldung – für Einstellungen, ohne Secret auszugeben. */
+function discordPanelState(req: Request) {
+  const config = discordConfig();
+  const fields = {
+    client_id: discordSetting("client_id"),
+    redirect_uri: discordSetting("redirect_uri"),
+    guild_id: discordSetting("guild_id"),
+    owner_id: discordSetting("owner_id"),
+  };
+  return {
+    enabled: config.enabled,
+    disabled: !discordLoginAllowed(),
+    missing: config.missing,
+    secret_set: Boolean(config.clientSecret),
+    secret_source: discordSecretSource(),
+    can_store_secret: canStoreDiscordSecret(),
+    suggested_redirect_uri: suggestedRedirect(req),
+    fields: {
+      client_id: { value: fields.client_id.value, source: fields.client_id.source },
+      redirect_uri: { value: fields.redirect_uri.value, source: fields.redirect_uri.source },
+      guild_id: { value: fields.guild_id.value, source: fields.guild_id.source },
+      owner_id: { value: fields.owner_id.value, source: fields.owner_id.source },
+    },
+  };
 }
 
 export async function handleApi(req: Request, path: string): Promise<Response> {
@@ -254,7 +289,60 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     });
   }
 
+  // ---------- Discord im Panel einrichten ----------
+  if (parts[0] === "settings" && parts[1] === "discord" && parts.length === 2 && method === "GET") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen die Discord-Anmeldung einrichten." }, 403);
+    return json(discordPanelState(req));
+  }
+
+  if (parts[0] === "settings" && parts[1] === "discord" && parts.length === 2 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen die Discord-Anmeldung einrichten." }, 403);
+    const b = await body(req);
+    const input: Record<string, string> = {};
+    for (const key of ["client_id", "client_secret", "redirect_uri", "guild_id", "owner_id"] as const) {
+      const value = str(b[key]).trim();
+      if (value) input[key] = value;
+    }
+    if (input.client_id && !/^\d{17,20}$/.test(input.client_id)) {
+      return json({ error: "Die Client-ID ist eine 17–20-stellige Zahl aus dem Developer Portal." }, 400);
+    }
+    if (input.guild_id && !/^\d{17,20}$/.test(input.guild_id)) {
+      return json({ error: "Die Server-ID ist eine 17–20-stellige Zahl (Discord → Servereinstellungen → Widget)." }, 400);
+    }
+    if (input.owner_id && !/^\d{17,20}$/.test(input.owner_id)) {
+      return json({ error: "Die Owner-ID ist eine 17–20-stellige Discord-User-ID." }, 400);
+    }
+    if (input.redirect_uri) {
+      let url: URL;
+      try {
+        url = new URL(input.redirect_uri);
+      } catch {
+        return json({ error: "Die Redirect-URL ist keine gültige URL." }, 400);
+      }
+      if (!/^https?:$/.test(url.protocol)) return json({ error: "Die Redirect-URL muss mit http:// oder https:// beginnen." }, 400);
+      if (url.search || url.hash) return json({ error: "Die Redirect-URL darf keine Query oder Raute enthalten." }, 400);
+    }
+    if (input.client_secret && !canStoreDiscordSecret()) {
+      return json({
+        error: "Für das Speichern des Secrets fehlt TEAMPANEL_SECRET (beliebige lange Zufallszeichenkette) im Egg bzw. in der .env. Alternativ DISCORD_CLIENT_SECRET setzen.",
+      }, 400);
+    }
+    saveDiscordConfig(input);
+    return json(discordPanelState(req));
+  }
+
+  // "reset" muss vor dem Speichern stehen: sonst fängt POST /settings/discord den Pfad ab.
+  if (parts[0] === "settings" && parts[1] === "discord" && parts[2] === "reset" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen die Discord-Anmeldung ändern." }, 403);
+    clearDiscordConfig();
+    return json(discordPanelState(req));
+  }
+
   if (parts[0] === "settings" && parts.length === 1 && method === "POST") {
+    if (String(req.headers.get("content-type") || "").includes("application/json") === false) {
+      // Formular ohne JSON (z. B. alter Client) – freundliche statt irreleitender Antwort.
+      return json({ error: "Bitte die Einstellungen über das Panel speichern." }, 415);
+    }
     if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Einstellungen ändern." }, 403);
     const b = await body(req);
     const name = str(b.panel_name).trim();
@@ -278,6 +366,15 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       is_support: isSupport(me.id),
       version: update.current,
       panel_name: panelName(),
+      admin: owner
+        ? {
+            update_available: update.update_available,
+            update_current: update.current,
+            update_target: update.target_version,
+            discord_enabled: discordConfig().enabled,
+            discord_missing: discordConfig().missing,
+          }
+        : null,
       update: {
         available: update.update_available,
         current: update.current,

@@ -1,5 +1,7 @@
 import { db } from "./db.ts";
 import { ensureOwner, hasLinkedOwner, q, type Member } from "./queries.ts";
+import { getSetting } from "./settings.ts";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 
 export type DiscordConfig = {
   enabled: boolean;
@@ -30,17 +32,136 @@ function env(name: string): string {
   return (process.env[name] || "").trim();
 }
 
+/** Quelle eines Werts: Umgebungsvariable (Egg) oder im Panel gespeichert. */
+export type ConfigSource = "env" | "panel" | null;
+
+const DISCORD_KEYS = ["client_id", "client_secret", "redirect_uri", "guild_id", "owner_id"] as const;
+type DiscordKey = typeof DISCORD_KEYS[number];
+
+/* ---------------- Discord-Konfiguration im Panel ---------------- */
+
+function secretKey(): Buffer | null {
+  const source = env("TEAMPANEL_SECRET") || env("PANEL_SECRET") || env("DISCORD_CLIENT_SECRET");
+  return source ? createHmac("sha256", "team-panel/v1").update(source).digest() : null;
+}
+
+/**
+ * Das Client-Secret wird verschlüsselt in der Datenbank abgelegt. Fehlt ein
+ * Schlüssel (keine Env-Variable), lässt es sich nicht speichern – dann bleibt
+ * DISCORD_CLIENT_SECRET der einzige Weg.
+ */
+export function canStoreDiscordSecret(): boolean {
+  return secretKey() !== null;
+}
+
+function encrypt(value: string): string {
+  const key = secretKey();
+  if (!key) throw new Error("Kein Schlüssel verfügbar");
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return ["v1", iv.toString("base64url"), tag.toString("base64url"), data.toString("base64url")].join(".");
+}
+
+function decrypt(value: string): string | null {
+  const key = secretKey();
+  const parts = value.split(".");
+  if (!key || parts.length !== 4 || parts[0] !== "v1") return null;
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(parts[1], "base64url"));
+    decipher.setAuthTag(Buffer.from(parts[2], "base64url"));
+    return Buffer.concat([decipher.update(Buffer.from(parts[3], "base64url")), decipher.final()]).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+function readStored(key: DiscordKey): string {
+  if (key === "client_secret") {
+    const stored = getSetting("discord_client_secret");
+    return stored ? decrypt(stored) ?? "" : "";
+  }
+  return (getSetting("discord_" + key) || "").trim();
+}
+
+function hasStored(key: DiscordKey): boolean {
+  if (key === "client_secret") return Boolean(getSetting("discord_client_secret"));
+  return Boolean(readStored(key));
+}
+
+/** Wert und Herkunft eines Discord-Felds: Egg-Variable hat Vorrang. */
+export function discordSetting(key: DiscordKey): { value: string; source: ConfigSource } {
+  const fromEnv = env("DISCORD_" + key.toUpperCase());
+  if (fromEnv) return { value: fromEnv, source: "env" };
+  const stored = readStored(key);
+  return { value: stored, source: stored ? "panel" : null };
+}
+
+export function discordSecretSource(): ConfigSource {
+  if (env("DISCORD_CLIENT_SECRET")) return "env";
+  return hasStored("client_secret") ? "panel" : null;
+}
+
+export function discordLoginAllowed(): boolean {
+  return env("DISCORD_DISABLED") !== "1";
+}
+
+export type DiscordPanelInput = {
+  client_id?: string;
+  client_secret?: string;
+  redirect_uri?: string;
+  guild_id?: string;
+  owner_id?: string;
+};
+
+export function saveDiscordConfig(input: DiscordPanelInput) {
+  const set = (key: string, value: string) => {
+    db.query(`
+      INSERT INTO settings (key, value) VALUES (?, ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(key, value);
+  };
+  for (const key of DISCORD_KEYS) {
+    const value = (input[key === "client_secret" ? "client_secret" : key] ?? "").trim();
+    if (!value) continue;
+    set("discord_" + key, key === "client_secret" ? encrypt(value) : value);
+  }
+}
+
+/** Entfernt nur die im Panel gespeicherten Werte; Egg-Variablen bleiben. */
+export function clearDiscordConfig() {
+  for (const key of DISCORD_KEYS) {
+    db.query("DELETE FROM settings WHERE key = ?").run("discord_" + key);
+  }
+}
+
+/** Fehler beim Token-Tausch deuten (z. B. nicht registrierte Redirect-URL). */
+function describeTokenError(status: number, text: string): string {
+  const invalidRedirect = /redirect_uri/i.test(text);
+  if (invalidRedirect) {
+    return "Discord lehnt die Redirect-URL ab. Sie muss im Developer Portal unter OAuth2 → Redirects exakt eingetragen sein.";
+  }
+  if (/invalid_client/i.test(text)) {
+    return "Discord akzeptiert Client-ID und Secret nicht. Bitte beide Werte prüfen.";
+  }
+  if (/invalid_grant/i.test(text)) {
+    return "Der Anmeldeversuch ist abgelaufen. Bitte noch einmal über Discord anmelden.";
+  }
+  return `Discord-Token konnte nicht geholt werden (HTTP ${status}).`;
+}
+
 /**
  * Discord ist nur aktiv, wenn Client-ID, Secret, Redirect-URI und Server-ID
  * gesetzt sind. Die Server-ID ist Pflicht, damit nicht jeder Discord-Account
  * Zutritt bekommt.
  */
 export function discordConfig(): DiscordConfig {
-  const clientId = env("DISCORD_CLIENT_ID");
-  const clientSecret = env("DISCORD_CLIENT_SECRET");
-  const redirectUri = env("DISCORD_REDIRECT_URI");
-  const guildId = env("DISCORD_GUILD_ID");
-  const ownerId = env("DISCORD_OWNER_ID");
+  const clientId = discordSetting("client_id").value;
+  const clientSecret = discordSetting("client_secret").value;
+  const redirectUri = discordSetting("redirect_uri").value;
+  const guildId = discordSetting("guild_id").value;
+  const ownerId = discordSetting("owner_id").value;
   const allowPassword = env("AUTH_ALLOW_PASSWORD") === "1";
 
   const missing: string[] = [];
@@ -113,7 +234,9 @@ export async function exchangeCode(config: DiscordConfig, code: string): Promise
       redirect_uri: config.redirectUri,
     }),
   });
-  if (!res.ok) throw new DiscordError("token", "Discord-Token konnte nicht geholt werden.");
+  if (!res.ok) {
+    throw new DiscordError("token", describeTokenError(res.status, await res.text().catch(() => "")));
+  }
   const data = await res.json() as { access_token?: string };
   if (!data.access_token) throw new DiscordError("token", "Discord lieferte kein Token.");
   return data.access_token;

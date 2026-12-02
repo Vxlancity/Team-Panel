@@ -542,6 +542,9 @@ function renderLogin() {
 
 function renderSetup() {
   const panel = state.auth?.panel_name || "Team";
+  // Discord kann vor der Ersteinrichtung noch nicht per Login angebunden werden.
+  // Wer es schon im Egg eingetragen hat, bekommt die Owner-Verknüpfung direkt.
+  const discordFirstOwner = Boolean(state.auth?.discord?.enabled);
   const panelInput = el("input", {
     name: "panel_name", maxlength: "60", required: "required", value: panel, autofocus: "autofocus",
   });
@@ -589,13 +592,13 @@ function renderSetup() {
           }
           await loadBoot();
           await refreshTasks();
-          if (state.auth?.discord?.enabled) {
+          if (discordFirstOwner) {
             state.view = "settings";
             await loadSettings();
-            toast("Panel eingerichtet. Verknüpfe jetzt dein Discord-Konto.");
+            toast("Panel eingerichtet.");
           } else {
             state.view = "dashboard";
-            toast("Panel eingerichtet.");
+            toast("Panel eingerichtet. Die Discord-Anmeldung richtest du unter Admin ein.");
           }
         } catch (err) {
           toast(err.message, true);
@@ -619,9 +622,9 @@ function renderSetup() {
     el(
       "div",
       { class: "hero-hint" },
-      state.auth?.discord?.enabled
-        ? "Discord-Login ist aktiv. Nach der Einrichtung kannst du dein Konto in den Einstellungen verknüpfen."
-        : "Den Panel-Namen kannst du später in den Einstellungen ändern.",
+      discordFirstOwner
+        ? "Discord-Login ist aktiv. Nach der Einrichtung kannst du dein Konto unter Admin → Discord verknüpfen."
+        : "Den Panel-Namen änderst du später in den Einstellungen; die Discord-Anmeldung richtest du dort ebenfalls ein.",
     ),
   );
 
@@ -746,6 +749,18 @@ async function loadUpdate() {
   }
 }
 
+async function loadAdmin() {
+  await Promise.all([loadUpdate(), loadDiscordSettings()]);
+}
+
+async function loadDiscordSettings() {
+  try {
+    state.discord = await api("/settings/discord");
+  } catch (err) {
+    state.discord = { error: err.message };
+  }
+}
+
 /** Hält Sidebar-Badge und Übersichts-Banner mit dem Update-Status synchron. */
 function syncUpdateBadge() {
   if (!state.boot || !state.update) return;
@@ -779,7 +794,7 @@ const NAV = [
   { id: "meetings", icon: "meetings", label: "Besprechungen" },
   { id: "members", icon: "members", label: "Mitglieder" },
   { id: "settings", icon: "settings", label: "Einstellungen", ownerOnly: true },
-  { id: "update", icon: "update", label: "Update", ownerOnly: true },
+  { id: "admin", icon: "update", label: "Admin", ownerOnly: true },
 ];
 
 function sidebar() {
@@ -813,13 +828,13 @@ function sidebar() {
             if (item.id === "meetings") { await loadMeetings(); render(); }
             if (item.id === "members") { await loadMembers(); render(); }
             if (item.id === "settings") { await loadSettings(); render(); }
-            if (item.id === "update") { await loadUpdate(); render(); }
+            if (item.id === "admin") { await loadAdmin(); render(); }
           },
         },
         el("span", { class: "icon" }, pixelIcon(item.icon)),
         el("span", {}, item.label),
         item.id === "todos" && badge > 0 ? el("span", { class: "badge" }, badge) : null,
-        item.id === "update" && boot?.update?.available
+        item.id === "admin" && boot?.update?.available
           ? el("span", { class: "badge badge-warn" }, "1")
           : null,
       ),
@@ -901,7 +916,7 @@ function render() {
     meetings: "Besprechungen",
     members: "Mitglieder",
     settings: "Einstellungen",
-    update: "Panel-Update",
+    admin: "Administration",
   }[view];
 
   app.replaceChildren(
@@ -920,7 +935,7 @@ function viewContent() {
     case "meetings": return meetingsView();
     case "members": return membersView();
     case "settings": return settingsView();
-    case "update": return updatesView();
+    case "admin": return adminView();
     default: return el("div");
   }
 }
@@ -993,7 +1008,7 @@ function dashboardView() {
               "button",
               {
                 class: "primary",
-                onclick: async () => { state.view = "update"; await loadUpdate(); render(); },
+                onclick: async () => { state.view = "admin"; await loadAdmin(); render(); },
               },
               "Ansehen",
             ),
@@ -2533,6 +2548,211 @@ function settingsView() {
       ),
     ),
     discordCard,
+  );
+}
+
+/* ---------------- Admin ---------------- */
+
+function adminView() {
+  const boot = state.boot || {};
+  const admin = boot.admin || {};
+  const updateAvailable = Boolean(admin.update_available || state.update?.update_available);
+
+  const jumpToUpdate = async () => {
+    await loadUpdate();
+    render();
+    document.querySelector("#admin-update")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  return el(
+    "div",
+    { class: "grid", style: "gap:20px" },
+    el("div", { class: "card" },
+      el("h2", { style: "margin-top:0" }, "Administration"),
+      el("p", { class: "muted small" },
+        "Alles, was nur Owner sehen: Anmeldung einrichten, das Panel aktualisieren und bald die Werkzeuge für Discord."),
+      el("div", { class: "stats", style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:14px" },
+        adminTile("Anmeldung", admin.discord_enabled ? "Discord aktiv" : "Lokal nur", Boolean(admin.discord_enabled),
+          () => { document.querySelector("#admin-discord")?.scrollIntoView({ behavior: "smooth", block: "start" }); }),
+        adminTile("Panel-Update", updateAvailable
+          ? "v" + (admin.update_target || state.update?.target_version || "?") + " verfügbar"
+          : "v" + (admin.update_current || boot.version || "–") + " aktuell", updateAvailable, jumpToUpdate),
+        adminTile("Discord-Bot", "geplant", false, () => {
+          document.querySelector("#admin-bot")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }),
+      ),
+    ),
+    el("div", { id: "admin-discord" }, discordSetupCard()),
+    el("div", { id: "admin-update" }, updatesView()),
+    botPreviewCard(),
+  );
+}
+
+function adminTile(label, value, warn, onclick) {
+  return el(
+    "button",
+    { class: "card", style: "text-align:left;cursor:pointer;padding:14px 16px", onclick },
+    el("div", { class: "stat-label" }, label),
+    el("div", { style: "font-weight:700;margin-top:4px;display:flex;align-items:center;gap:8px" },
+      el("span", { class: "dot", style: "background:" + (warn ? "var(--warning, #f0b429)" : "var(--subtle)") }),
+      value),
+  );
+}
+
+/** Discord-OAuth komplett im Panel einrichten – ohne Dateien oder Neustart. */
+function discordSetupCard() {
+  const d = state.discord || {};
+  if (d.error) {
+    return el("div", { class: "card notice warn" }, "Discord-Konfiguration nicht lesbar: " + d.error);
+  }
+  const fields = d.fields || {};
+  const value = (key) => (fields[key] ? fields[key].value || "" : "");
+  const sourceOf = (key) => (fields[key] ? fields[key].source : null);
+
+  const input = (key, label, hint, attrs = {}) => {
+    const control = el("input", { ...attrs, value: value(key), "aria-label": label });
+    const source = sourceOf(key);
+    return el(
+      "div",
+      { class: "field", style: "margin:0" },
+      el("label", {}, label),
+      control,
+      source === "env"
+        ? el("div", { class: "muted small" }, "Aus der Egg-Umgebung gesetzt – hat Vorrang vor dem Panel.")
+        : hint ? el("div", { class: "muted small" }, hint) : null,
+    );
+  };
+
+  const clientId = input("client_id", "Client-ID", "allgemein → OAuth2 → Client-ID", { inputmode: "numeric", maxlength: "20" });
+  const redirect = input("redirect_uri", "Redirect-URL", "muss im Developer Portal unter OAuth2 → Redirects exakt so stehen");
+  const guild = input("guild_id", "Server-ID", "nur Mitglieder dieses Discord-Servers kommen hinein", { inputmode: "numeric", maxlength: "20" });
+  const owner = input("owner_id", "Owner-Discord-ID (optional)", "bekommt automatisch Owner-Rechte", { inputmode: "numeric", maxlength: "20" });
+  const secret = input("client_secret", "Client-Secret", "wird verschlüsselt gespeichert und nie angezeigt", { type: "password", autocomplete: "off" });
+
+  const fillRedirect = () => {
+    if (!d.suggested_redirect_uri) return;
+    redirect.querySelector("input").value = d.suggested_redirect_uri;
+  };
+
+  const copyRedirect = async () => {
+    const text = redirect.querySelector("input").value || d.suggested_redirect_uri || "";
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("Redirect-URL kopiert.");
+    } catch {
+      toast("Kopieren nicht möglich – bitte markieren und kopieren.", true);
+    }
+  };
+
+  const save = async (ev) => {
+    const button = ev.currentTarget;
+    button.disabled = true;
+    button.textContent = "Speichern…";
+    try {
+      const body = {
+        client_id: clientId.querySelector("input").value,
+        redirect_uri: redirect.querySelector("input").value,
+        guild_id: guild.querySelector("input").value,
+        owner_id: owner.querySelector("input").value,
+        client_secret: secret.querySelector("input").value,
+      };
+      state.discord = await api("/settings/discord", { method: "POST", body });
+      await loadAuthConfig();
+      if (state.discord.enabled) toast("Discord-Anmeldung ist aktiv.");
+      else toast("Gespeichert. Es fehlen noch: " + (state.discord.missing || []).join(", "), true);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Speichern";
+      render();
+    }
+  };
+
+  const reset = async () => {
+    if (!confirm("Im Panel gespeicherte Discord-Daten wirklich löschen? Egg-Variablen bleiben erhalten.")) return;
+    try {
+      state.discord = await api("/settings/discord/reset", { method: "POST" });
+      await loadAuthConfig();
+      toast("Gespeicherte Discord-Daten gelöscht.");
+    } catch (err) { toast(err.message, true); }
+    render();
+  };
+
+  const anyStored = ["client_id", "redirect_uri", "guild_id", "owner_id"].some((key) => sourceOf(key) === "panel") ||
+    d.secret_source === "panel";
+
+  return el(
+    "div",
+    { class: "card" },
+    el("div", { class: "spread" },
+      el("h2", { style: "margin:0" }, "Discord-Anmeldung (OAuth)"),
+      el("span", { class: "pill " + (d.enabled ? "done" : "private") }, d.enabled ? "aktiv" : "inaktiv"),
+    ),
+    el("p", { class: "muted small" },
+      "Einrichten direkt hier: Werte aus dem Discord Developer Portal eintragen und speichern – kein Neustart nötig. ",
+      "Egg-Variablen (DISCORD_*) haben immer Vorrang."),
+    (d.missing && d.missing.length)
+      ? el("div", { class: "card notice warn", style: "margin:0 0 14px" }, "Es fehlen noch: " + d.missing.join(", "))
+      : null,
+    el("div", { class: "stack", style: "gap:14px" },
+      el("div", { class: "card inset", style: "margin:0" },
+        el("div", { class: "small muted", style: "margin-bottom:8px" },
+          "1. Diese URL im Developer Portal unter OAuth2 → Redirects eintragen:"),
+        el("div", { class: "inline", style: "gap:8px;flex-wrap:wrap" },
+          el("code", { class: "block-code", style: "flex:1;min-width:220px;margin:0;word-break:break-all" },
+            value("redirect_uri") || d.suggested_redirect_uri || "–"),
+          el("button", { class: "small", onclick: copyRedirect }, "Kopieren"),
+          el("button", { class: "ghost small", onclick: fillRedirect }, "Diesen Wert übernehmen"),
+        ),
+      ),
+      el("div", { class: "small muted" }, "2. Werte eintragen und speichern:"),
+      el("div", { class: "grid cols-2", style: "gap:12px" }, clientId, secret),
+      redirect,
+      el("div", { class: "grid cols-2", style: "gap:12px" }, guild, owner),
+      el("div", { class: "inline", style: "gap:8px;flex-wrap:wrap" },
+        el("button", { class: "primary", onclick: save }, "Speichern"),
+        anyStored
+          ? el("button", { class: "ghost", onclick: reset }, "Gespeicherte Discord-Daten löschen")
+          : null,
+      ),
+    ),
+    !d.can_store_secret
+      ? el("div", { class: "card notice warn", style: "margin-top:14px" },
+          el("b", {}, "Secret sicher speichern: "),
+          "Setze im Egg ", el("code", {}, "TEAMPANEL_SECRET"),
+          " (lange Zufallszeichenkette). Dann kann das Client-Secret verschlüsselt im Panel gespeichert werden. " +
+            "Ohne diesen Schlüssel funktioniert nur die Egg-Variable DISCORD_CLIENT_SECRET.")
+      : null,
+    d.disabled
+      ? el("div", { class: "muted small", style: "margin-top:12px" }, "Discord ist per DISCORD_DISABLED=1 ausgeschaltet.")
+      : null,
+    d.secret_set
+      ? el("div", { class: "muted small", style: "margin-top:12px" },
+          "Client-Secret ist gesetzt (" + (d.secret_source === "env" ? "Egg" : "verschlüsselt im Panel") +
+            "). Leer lassen, um es nicht zu ändern.")
+      : el("div", { class: "muted small", style: "margin-top:12px" }, "Noch kein Client-Secret hinterlegt."),
+  );
+}
+
+/** Ankündigung – der Bot ist bewusst noch nicht eingebaut. */
+function botPreviewCard() {
+  return el(
+    "div",
+    { id: "admin-bot", class: "card" },
+    el("div", { class: "spread" },
+      el("h2", { style: "margin:0" }, "Discord-Bot"),
+      el("span", { class: "pill private" }, "geplant"),
+    ),
+    el("p", { class: "muted small" },
+      "Kommt in einem späteren Update: ein eingebauter Discord-Bot, der im Panel gestartet wird – ohne separaten Bot-Server."),
+    el("div", { class: "stack small muted" },
+      el("div", {}, "· Neue oder zugewiesene Aufgaben als Nachricht bzw. Ping an die zuständige Person oder Gruppe"),
+      el("div", {}, "· Aufgaben direkt in Discord erledigen und kommentieren"),
+      el("div", {}, "· Fällige und überfällige Aufgaben automatisch an bevorstehende Besprechungen erinnern"),
+      el("div", {}, "· Rollen-Sync: Discord-Rollen als Panel-Gruppen übernehmen"),
+    ),
+    el("div", { class: "card notice", style: "margin-top:14px" }, "Noch nicht aktiv – dieser Bereich zeigt nur, was geplant ist."),
   );
 }
 
