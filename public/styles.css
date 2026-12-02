@@ -1494,6 +1494,14 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
   .toast { left: 16px; right: 16px; bottom: 16px; max-width: none; }
 }
 
+/* Update-Kanäle und Versionsliste */
+.release-list { display: flex; flex-direction: column; gap: 1px; margin-top: 14px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--border); }
+.release-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: #0f1217; }
+.release-row:hover { background: #12171c; }
+.release-row .grow { flex: 1; min-width: 0; }
+.release-name { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; flex-wrap: wrap; }
+.release-row button { flex: 0 0 auto; }
+
 /* ==========================================================================
    Planung: Fälligkeiten, Labels, Checklisten, Blocker
    ========================================================================== */

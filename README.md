@@ -235,12 +235,31 @@ Damit der Update-Knopf funktioniert, muss der Server im Egg **als Git-Checkout**
 („Git Repo Address" oben) – nur dann kann das Panel `git pull` ausführen. Ein per Datei-Upload
 installiertes Panel zeigt Updates an, installiert sie aber nicht selbst.
 
+### Update-Kanal und Downgrade
+
+Im Admin-Bereich lässt sich zwischen **Stable** und **Beta** wechseln. Stable sieht nur
+finale Releases; Beta nimmt zusätzlich Vorabversionen (z. B. `v0.7.0-beta.1`). Die Wahl
+liegt in der `settings`-Tabelle und gilt sofort für die nächste Prüfung.
+
+Die Karte **Versionen** listet die Releases des gewählten Kanals. Jede gelistete Version
+lässt sich installieren – auch eine ältere. Der Server sichert vorher die Datenbank, checkt
+den Tag aus, zieht bei geänderter `package.json` die Abhängigkeiten nach und startet neu.
+Schlägt das fehl, wird auf den vorherigen Stand zurückgerollt. Ein ausgecheckter Tag ist
+detached; der normale **Update installieren**-Knopf führt über den gemerkten Branch
+(z. B. `main`) zurück auf den Branch-Stand.
+
+**Grenzen:** Ein Downgrade kann Datenbankfelder einer neueren Version nicht rückgängig
+machen – deshalb immer das automatische Backup behalten. Tags müssen im Git-Checkout
+vorhanden sein (`git fetch --tags`); ohne Git-Checkout lässt sich nur der Kanal wechseln,
+keine Version installieren.
+
 Neue Version veröffentlichen:
 
 1. `version` in `package.json` erhöhen (z. B. `0.6.0` → `0.6.1`).
 2. Committen und pushen (`git push origin main`).
 3. Optional in GitHub ein Release mit Tag `vX.Y.Z` und Changelog anlegen – der Branch muss auf
-demselben Stand sein, sonst zeigt das Panel weiter den Branch-Stand.
+demselben Stand sein, sonst zeigt das Panel weiter den Branch-Stand. Für Beta-Kanäle das
+Release als **Pre-release** markieren; es erscheint dann nur bei Beta.
 
 ## Automatischer Update-Check
 

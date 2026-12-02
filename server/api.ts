@@ -18,7 +18,7 @@ import {
   isValidDueDate,
   normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
 } from "./tasks.ts";
-import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState } from "./update.ts";
+import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState, setUpdateChannel } from "./update.ts";
 import { createQuestion, listQuestions, questionPostingState, QuestionError } from "./questions.ts";
 
 type Json = Record<string, unknown>;
@@ -447,6 +447,27 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   if (parts[0] === "update" && parts[1] === "apply" && method === "POST") {
     if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen das Panel aktualisieren." }, 403);
     const result = await applyUpdate();
+    return json(result, result.ok ? 200 : 400);
+  }
+
+  if (parts[0] === "update" && parts[1] === "channel" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen den Update-Kanal ändern." }, 403);
+    const b = await body(req);
+    const channel = str(b.channel);
+    if (channel !== "stable" && channel !== "beta") {
+      return json({ error: "Unbekannter Update-Kanal." }, 400);
+    }
+    setUpdateChannel(channel);
+    await refreshUpdateState(true);
+    return json({ ...getUpdateState(), can_apply: true });
+  }
+
+  if (parts[0] === "update" && parts[1] === "install" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen eine Version installieren." }, 403);
+    const b = await body(req);
+    const tag = str(b.tag).trim();
+    if (!tag) return json({ error: "Kein Versions-Tag angegeben." }, 400);
+    const result = await applyUpdate(tag);
     return json(result, result.ok ? 200 : 400);
   }
 

@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { db } from "./db.ts";
+import { getSetting, setSetting } from "./settings.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const DATA_DIR = process.env.DATA_DIR || "./data";
@@ -18,17 +19,26 @@ export type ReleaseInfo = {
   prerelease: boolean;
 };
 
+export type UpdateChannel = "stable" | "beta";
+
 export type UpdateState = {
   current: string;
   /** Version, die der Update-Knopf tatsächlich installieren würde. */
   target_version: string | null;
-  /** "branch" = git pull, "release" = nur Anzeige (kein Git-Checkout). */
+  /** "branch" = git pull, "release" = Tag auschecken. */
   target_kind: "branch" | "release" | null;
   /** z. B. "origin/main" oder das Release-Tag. */
   target_ref: string | null;
   repo: string | null;
   repo_source: "env" | "git" | null;
   latest: ReleaseInfo | null;
+  /** Alle wählbaren Versionen (nach Kanal gefiltert), neueste zuerst. */
+  releases: ReleaseInfo[];
+  channel: UpdateChannel;
+  /** Nur mit Git-Checkout lassen sich Tags und ältere Versionen installieren. */
+  git_checkout: boolean;
+  /** Branch, auf den ein späteres „Zurück auf den Branch“ zurückgeht. */
+  checkout_branch: string | null;
   update_available: boolean;
   checked_at: string | null;
   error: string | null;
@@ -53,6 +63,10 @@ let state: UpdateState = {
   repo: null,
   repo_source: null,
   latest: null,
+  releases: [],
+  channel: "stable",
+  git_checkout: false,
+  checkout_branch: null,
   update_available: false,
   checked_at: null,
   error: null,
@@ -61,6 +75,21 @@ let state: UpdateState = {
 
 let refreshing: Promise<UpdateState> | null = null;
 let applying = false;
+
+/* ---------------- Update-Kanal ---------------- */
+
+/** Stable sieht nur finale Releases, Beta zusätzlich Vorabversionen. */
+export function getUpdateChannel(): UpdateChannel {
+  return getSetting("update_channel") === "beta" ? "beta" : "stable";
+}
+
+export function setUpdateChannel(channel: UpdateChannel) {
+  if (channel !== "stable" && channel !== "beta") return;
+  setSetting("update_channel", channel);
+  // Der nächste Check muss mit dem neuen Kanal laufen; die alte Liste wäre falsch.
+  state = { ...state, channel, releases: [], latest: null, update_available: false, checked_at: null };
+  persist();
+}
 
 /* ---------------- Version ---------------- */
 
@@ -207,25 +236,53 @@ type GitTarget = {
   reason: string | null;
 };
 
+async function currentBranch(): Promise<string | null> {
+  const branch = await run(["git", "symbolic-ref", "--short", "-q", "HEAD"]);
+  return branch.ok && branch.out ? branch.out.trim() : null;
+}
+
+async function defaultBranch(): Promise<string> {
+  const remoteHead = await run(["git", "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD"]);
+  if (remoteHead.ok && remoteHead.out.trim()) return remoteHead.out.trim().replace(/^origin\//, "");
+  for (const name of ["main", "master"]) {
+    const exists = await run(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${name}`]);
+    if (exists.ok) return name;
+  }
+  return "main";
+}
+
 /**
- * Ermittelt genau den Stand, den `git pull` installieren würde: die version aus
- * package.json des Upstream-Branches. Damit koennen Badge und Update-Knopf nicht
- * auseinanderlaufen.
+ * Ermittelt genau den Stand, den der Branch-Update-Knopf installieren würde: die
+ * version aus package.json des Upstream-Branches. Auf einem ausgecheckten Tag
+ * (Downgrade) wird der Branch genommen, auf den der Rückweg führt.
  */
 async function detectGitTarget(): Promise<GitTarget> {
   const inside = await run(["git", "rev-parse", "--is-inside-work-tree"]);
   if (!inside.ok || inside.out !== "true") {
     return { ok: false, version: null, ref: null, reason: "kein Git-Checkout" };
   }
-  const upstream = await run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-  if (!upstream.ok || !upstream.out) {
-    return { ok: false, version: null, ref: null, reason: "kein Upstream-Branch" };
-  }
-  const ref = upstream.out.trim();
+
+  const branch = await currentBranch();
   const fetched = await run(["git", "fetch", "--quiet", "--prune", "origin"], ROOT, 60_000);
   if (!fetched.ok) {
-    return { ok: false, version: null, ref, reason: `git fetch fehlgeschlagen: ${fetched.err || fetched.out}` };
+    return { ok: false, version: null, ref: branch ? `origin/${branch}` : null, reason: `git fetch fehlgeschlagen: ${fetched.err || fetched.out}` };
   }
+
+  let ref: string | null = null;
+  if (branch) {
+    const upstream = await run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
+    if (upstream.ok && upstream.out) ref = upstream.out.trim();
+  }
+  if (!ref) {
+    const fallback = state.checkout_branch || await defaultBranch();
+    const candidate = `origin/${fallback}`;
+    const valid = await run(["git", "rev-parse", "--verify", "--quiet", candidate]);
+    if (valid.ok) ref = candidate;
+  }
+  if (!ref) {
+    return { ok: false, version: null, ref: null, reason: "kein Upstream-Branch" };
+  }
+
   const show = await run(["git", "show", `${ref}:package.json`]);
   if (!show.ok) {
     return { ok: false, version: null, ref, reason: `package.json auf ${ref} nicht lesbar` };
@@ -234,6 +291,7 @@ async function detectGitTarget(): Promise<GitTarget> {
   if (!version) return { ok: false, version: null, ref, reason: "package.json ohne version-Feld" };
   return { ok: true, version, ref, reason: null };
 }
+
 
 /* ---------------- GitHub (nur fuer Release-Notes) ---------------- */
 
@@ -298,49 +356,45 @@ function toRelease(input: GithubRelease): ReleaseInfo | null {
   };
 }
 
-async function fetchLatestRelease(repo: string, includePrerelease: boolean): Promise<{
-  release: ReleaseInfo | null;
+async function fetchReleases(repo: string, includePrerelease: boolean): Promise<{
+  releases: ReleaseInfo[];
   error: string | null;
 }> {
-  const list = await github(`/repos/${repo}/releases?per_page=20`);
+  const list = await github(`/repos/${repo}/releases?per_page=100`);
   if (list.ok && Array.isArray(list.data)) {
     const releases = (list.data as GithubRelease[])
-      .filter((r) => !r.draft && (includePrerelease || !r.prerelease))
+      .filter((r) => !r.draft)
       .map(toRelease)
-      .filter((r): r is ReleaseInfo => Boolean(r));
+      .filter((r): r is ReleaseInfo => Boolean(r))
+      .filter((r) => includePrerelease || !r.prerelease);
     if (releases.length) {
       releases.sort((a, b) => compareVersions(b.version, a.version));
-      return { release: releases[0], error: null };
+      return { releases, error: null };
     }
   } else if (list.error && list.status !== 404) {
-    return { release: null, error: list.error };
+    return { releases: [], error: list.error };
   }
 
-  // Keine Releases vorhanden: Tags als Rückfallebene.
-  const tags = await github(`/repos/${repo}/tags?per_page=20`);
+  // Keine Releases vorhanden: Tags als Rückfallebene (auch für ältere Versionen).
+  const tags = await github(`/repos/${repo}/tags?per_page=100`);
   if (tags.ok && Array.isArray(tags.data)) {
     const tagList = (tags.data as { name?: string }[])
       .map((t) => String(t.name ?? "").trim())
       .filter((name) => /^v?\d+\.\d+\.\d+/.test(name));
-    if (tagList.length) {
-      tagList.sort((a, b) => compareVersions(b, a));
-      const tag = tagList[0];
-      return {
-        release: {
-          version: tag.replace(/^v/i, ""),
-          tag,
-          name: tag,
-          notes: "Kein GitHub-Release mit Changelog vorhanden – dieser Eintrag stammt aus den Git-Tags.",
-          url: `https://github.com/${repo}/releases/tag/${tag}`,
-          published_at: null,
-          prerelease: false,
-        },
-        error: null,
-      };
-    }
-    return { release: null, error: null };
+    const releases = tagList.map((tag) => ({
+      version: tag.replace(/^v/i, ""),
+      tag,
+      name: tag,
+      notes: "Kein GitHub-Release mit Changelog vorhanden – dieser Eintrag stammt aus den Git-Tags.",
+      url: `https://github.com/${repo}/releases/tag/${tag}`,
+      published_at: null,
+      prerelease: /-/.test(tag.replace(/^v/i, "")),
+    }));
+    const filtered = releases.filter((r) => includePrerelease || !r.prerelease);
+    filtered.sort((a, b) => compareVersions(b.version, a.version));
+    return { releases: filtered, error: null };
   }
-  return { release: null, error: tags.error ?? null };
+  return { releases: [], error: tags.error ?? null };
 }
 
 /* ---------------- Cache ---------------- */
@@ -364,6 +418,10 @@ function restoreCache() {
       repo: cached.repo ?? null,
       repo_source: cached.repo_source ?? null,
       latest: cached.latest ?? null,
+      releases: Array.isArray(cached.releases) ? cached.releases : [],
+      channel: cached.channel === "beta" ? "beta" : "stable",
+      git_checkout: Boolean(cached.git_checkout),
+      checkout_branch: typeof cached.checkout_branch === "string" ? cached.checkout_branch : null,
       checked_at: cached.checked_at ?? null,
       error: cached.error ?? null,
       status: cached.status ?? "no-repo",
@@ -389,22 +447,24 @@ export async function refreshUpdateState(force = false): Promise<UpdateState> {
   refreshing = (async () => {
     const current = readLocalVersion();
     const { repo, source } = await resolveRepo();
+    const channel = getUpdateChannel();
 
-    const fresh = !force && state.checked_at && state.repo === repo &&
+    const fresh = !force && state.checked_at && state.repo === repo && state.channel === channel &&
       Date.now() - Date.parse(state.checked_at) < CHECK_INTERVAL_MS;
     if (fresh) {
-      state = { ...state, current, update_available: recomputeAvailability() };
+      state = { ...state, current, channel, update_available: recomputeAvailability() };
       return state;
     }
 
     const [gitTarget, releaseResult] = await Promise.all([
       detectGitTarget(),
       repo
-        ? fetchLatestRelease(repo, process.env.UPDATE_ALLOW_PRERELEASE === "1")
-        : Promise.resolve({ release: null, error: null }),
+        ? fetchReleases(repo, channel === "beta")
+        : Promise.resolve({ releases: [], error: null }),
     ]);
 
-    const latest = releaseResult.release;
+    const releases = releaseResult.releases;
+    const latest = releases[0] ?? null;
 
     // Vorrang hat der Branch: das ist genau das, was der Update-Knopf installiert.
     let targetVersion: string | null = null;
@@ -419,9 +479,16 @@ export async function refreshUpdateState(force = false): Promise<UpdateState> {
         : null;
 
     if (gitTarget.ok && gitTarget.version) {
-      targetVersion = gitTarget.version;
-      targetKind = "branch";
-      targetRef = gitTarget.ref;
+      // Beta darf ein neueres Vorab-Release auschecken; Stable folgt dem Branch.
+      if (channel === "beta" && latest && compareVersions(latest.version, gitTarget.version) > 0) {
+        targetVersion = latest.version;
+        targetKind = "release";
+        targetRef = latest.tag;
+      } else {
+        targetVersion = gitTarget.version;
+        targetKind = "branch";
+        targetRef = gitTarget.ref;
+      }
     } else if (previousBranchTarget && gitTarget.ref === previousBranchTarget.ref) {
       // fetch/Netzfehler: letzten bekannten Branch-Stand behalten, aber den Grund melden.
       targetVersion = previousBranchTarget.version;
@@ -475,6 +542,10 @@ export async function refreshUpdateState(force = false): Promise<UpdateState> {
       repo,
       repo_source: source,
       latest,
+      releases,
+      channel,
+      git_checkout: gitTarget.reason !== "kein Git-Checkout",
+      checkout_branch: state.checkout_branch,
       update_available: Boolean(targetVersion && compareVersions(targetVersion, current) > 0),
       checked_at: new Date().toISOString(),
       error,
@@ -491,11 +562,15 @@ export async function refreshUpdateState(force = false): Promise<UpdateState> {
 
 export function getUpdateState(): UpdateState {
   const current = readLocalVersion();
+  const channel = getUpdateChannel();
   // Ein zwischengespeichertes Ziel, das nicht neuer als die lokale Version ist,
   // ist kein sinnvolles Update-Ziel (z. B. nach einem lokalen Versionssprung).
   const ahead = Boolean(state.target_version && compareVersions(state.target_version, current) <= 0);
   return {
     ...state,
+    channel,
+    // Beim Kanalwechsel keine alte Release-Liste des anderen Kanals zeigen.
+    releases: state.channel === channel ? state.releases : [],
     target_version: ahead ? null : state.target_version,
     target_kind: ahead ? null : state.target_kind,
     target_ref: ahead ? null : state.target_ref,
@@ -580,8 +655,9 @@ export type ApplyResult = {
   to: string | null;
 };
 
-export async function applyUpdate(): Promise<ApplyResult> {
+export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
   const from = readLocalVersion();
+  const requestedTag = (targetTag || "").trim();
   const steps: string[] = [];
   const result = (data: Omit<ApplyResult, "from" | "steps">): ApplyResult => ({ ...data, steps, from });
 
@@ -623,6 +699,19 @@ export async function applyUpdate(): Promise<ApplyResult> {
       );
     }
 
+    // Nach einem Downgrade hängt der Checkout an einem Tag. Für ein normales
+    // Update zuerst zurück auf den Branch, sonst gibt es keinen Upstream.
+    let branch = await currentBranch();
+    if (!branch) {
+      const returnBranch = state.checkout_branch || await defaultBranch();
+      const checkout = await run(["git", "checkout", returnBranch]);
+      if (!checkout.ok) {
+        return fail(`Rückkehr auf den Branch „${returnBranch}“ fehlgeschlagen: ${checkout.err || checkout.out}`);
+      }
+      steps.push(`git checkout ${returnBranch}`);
+      branch = returnBranch;
+    }
+
     const upstream = await run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
     if (!upstream.ok || !upstream.out) {
       return fail(
@@ -638,9 +727,103 @@ export async function applyUpdate(): Promise<ApplyResult> {
     if (!fetchRes.ok) return fail(`git fetch fehlgeschlagen: ${fetchRes.err || fetchRes.out}`);
     steps.push("git fetch --all --tags");
 
+    // Ein konkreter Tag (auch älter als die aktuelle Version) wird ausgecheckt.
+    if (requestedTag) {
+      const tag = requestedTag.replace(/^refs\/tags\//, "");
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(tag)) return fail("Ungültiger Versions-Tag.");
+      const tagRef = await run(["git", "rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
+      if (!tagRef.ok || !tagRef.out) return fail(`Den Tag „${tag}“ gibt es im Checkout nicht.`);
+      const tagPkg = await run(["git", "show", `${tag}:package.json`]);
+      const tagVersion = readVersionFromJson(tagPkg.out);
+      if (!tagVersion) return fail(`package.json auf ${tag} ist nicht lesbar.`);
+      if (compareVersions(tagVersion, from) === 0) {
+        return result({
+          ok: true,
+          message: `Version v${tagVersion} ist bereits installiert.`,
+          restart_required: false,
+          restart_in_seconds: null,
+          to: tagVersion,
+        });
+      }
+
+      const returnBranch = branch || state.checkout_branch || await defaultBranch();
+      const before = await run(["git", "rev-parse", "HEAD"]);
+      if (!before.ok || !before.out) return fail("Aktueller Commit konnte nicht ermittelt werden.");
+
+      const backup = backupDatabase();
+      if (backup) steps.push(`Datenbank gesichert: ${backup}`);
+
+      const checkout = await run(["git", "checkout", "--detach", tag], ROOT, 120_000);
+      if (!checkout.ok) {
+        return fail(`Version ${tag} konnte nicht ausgecheckt werden: ${checkout.err || checkout.out}`);
+      }
+      steps.push(`Version ${tag} ausgecheckt`);
+
+      // Abhängigkeiten nur nachziehen, wenn sich package.json unterscheidet.
+      const pkgChanged = await run(["git", "diff", "--name-only", before.out, tag, "--", "package.json"]);
+      if (pkgChanged.ok && pkgChanged.out.trim()) {
+        const bunCheck = await run(["bun", "--version"]);
+        const install = bunCheck.ok
+          ? await run(["bun", "install"], ROOT, 180_000)
+          : await run(["npm", "install", "--omit=dev"], ROOT, 180_000);
+        if (!install.ok) {
+          const detail = (install.err || install.out || "").slice(0, 800);
+          steps.push(`Abhängigkeiten fehlgeschlagen: ${detail}`);
+          const rollback = branch
+            ? await run(["git", "checkout", branch], ROOT, 60_000)
+            : await run(["git", "checkout", "--detach", before.out], ROOT, 60_000);
+          steps.push(rollback.ok ? "Version zurückgerollt" : `Rollback fehlgeschlagen: ${rollback.err}`);
+          return fail(`Abhängigkeiten für ${tag} konnten nicht installiert werden – zurückgerollt. Details: ${detail}`);
+        }
+        steps.push("Abhängigkeiten installiert");
+      }
+
+      const to = readLocalVersion();
+      const supervised = isSupervised();
+      steps.push(supervised ? "Prozess wird neu gestartet" : "Prozess muss manuell neu gestartet werden");
+      state = {
+        ...state,
+        current: to,
+        target_version: to,
+        target_kind: "release",
+        target_ref: tag,
+        checkout_branch: returnBranch,
+        update_available: false,
+        checked_at: new Date().toISOString(),
+        error: null,
+      };
+      persist();
+
+      if (supervised) {
+        setTimeout(() => {
+          console.log("[update] Neustart nach Versionswechsel");
+          process.exit(0);
+        }, 1500);
+      }
+
+      return result({
+        ok: true,
+        message: supervised
+          ? `Version v${to} (${tag}) installiert. Das Panel startet in wenigen Sekunden neu.`
+          : `Version v${to} (${tag}) installiert. Bitte den Prozess neu starten (bun runtime.ts).`,
+        restart_required: true,
+        restart_in_seconds: supervised ? 2 : null,
+        to,
+      });
+    }
+
     const behind = await run(["git", "rev-list", "--count", `HEAD..${upstreamRef}`]);
     if (behind.ok && behind.out.trim() === "0") {
-      state = { ...state, current: from, target_version: from, update_available: false, checked_at: new Date().toISOString() };
+      state = {
+        ...state,
+        current: from,
+        target_version: from,
+        target_kind: "branch",
+        target_ref: upstreamRef,
+        checkout_branch: null,
+        update_available: false,
+        checked_at: new Date().toISOString(),
+      };
       persist();
       return upToDate();
     }
@@ -706,6 +889,7 @@ export async function applyUpdate(): Promise<ApplyResult> {
       target_version: to,
       target_ref: upstreamRef,
       target_kind: "branch",
+      checkout_branch: null,
       update_available: false,
       checked_at: new Date().toISOString(),
     };
