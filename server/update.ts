@@ -421,6 +421,9 @@ function restoreCache() {
     if (!existsSync(CACHE_FILE)) return;
     const cached = JSON.parse(readFileSync(CACHE_FILE, "utf8")) as Partial<UpdateState>;
     if (!cached || typeof cached !== "object") return;
+    // Alter Cache ohne Kanal/Release-Liste wird verworfen, damit die neuen
+    // Versionen nicht erst nach sechs Stunden auftauchen.
+    const hasNewShape = Array.isArray(cached.releases) && (cached.channel === "stable" || cached.channel === "beta");
     state = {
       ...state,
       repo: cached.repo ?? null,
@@ -430,7 +433,7 @@ function restoreCache() {
       channel: cached.channel === "beta" ? "beta" : "stable",
       git_checkout: Boolean(cached.git_checkout),
       checkout_branch: typeof cached.checkout_branch === "string" ? cached.checkout_branch : null,
-      checked_at: cached.checked_at ?? null,
+      checked_at: hasNewShape ? cached.checked_at ?? null : null,
       error: cached.error ?? null,
       status: cached.status ?? "no-repo",
       target_version: cached.target_version ?? null,
