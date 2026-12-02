@@ -3590,6 +3590,7 @@ function aboutView() {
       el("h2", { class: "about-title" }, "Ein Panel für dein Team. Selbst gehostet. Ohne Abo."),
       el("p", { class: "about-lead" },
         "TeamPanel organisiert alles, was ein kleines Team im Alltag braucht: Aufgaben, Gruppen und Besprechungen – an einem Ort, mit einer Anmeldung. Es läuft auf deinem eigenen Server und deine Daten bleiben dort."),
+      installStatsBlock(),
       el("div", { class: "about-facts" },
         el("span", { class: "chip" }, "Eigener Server"),
         el("span", { class: "chip" }, "Daten bleiben bei dir"),
@@ -3645,6 +3646,7 @@ function aboutView() {
       el("div", { class: "about-text" },
         el("p", {}, "TeamPanel ist kein fertiges Produkt mit Support-Vertrag. Es ist ein Panel, das für ein konkretes Team gebaut wird und mit ihm wächst. Wer es nutzt, sollte einen Server bedienen können – eine Bun-Installation im Pterodactyl-Egg oder ein kleiner Root-Server reicht."),
         el("p", {}, "Das GitHub von Fragen nutzt die ohnehin vorhandene Infrastruktur. Der Token für den Fragen-Tab muss auf dem Server gesetzt sein; ohne ihn bleibt der Tab lesbar, aber das Posten wird über die Anleitung direkt auf GitHub erledigt."),
+        el("p", {}, "Wie viele Server das Panel nutzen, zählt jeder Server anonym mit: einmal pro Tag eine Zufalls-Kennung und die Version, keine IP, keine Adresse, keine Namen. Mit INSTALL_STATS_OPT_OUT=1 lässt sich das abschalten."),
       ),
       el("div", { class: "inline", style: "margin-top:14px" },
         el("a", { class: "chip", href: "https://github.com/" + FALLBACK_QUESTION_REPO, target: "_blank", rel: "noopener noreferrer" }, "Quellcode auf GitHub"),
@@ -3652,6 +3654,44 @@ function aboutView() {
       ),
     ),
     el("div", { class: "credit" }, "Made by ", creditLine()),
+  );
+}
+
+/** Frische Zahl nachladen – der Server liefert den letzten bekannten Wert sofort. */
+async function refreshInstallStats() {
+  if (!state.auth?.installs?.enabled) return;
+  try {
+    const next = await api("/installs");
+    if (!next?.online || !next.total) return;
+    const before = state.auth.installs;
+    if (before && before.total === next.total && before.active === next.active) return;
+    state.auth.installs = next;
+    // Auf der Über-Seite (oder im Login) erscheint die Zahl erst jetzt.
+    if (state.me) {
+      if (state.view === "about") render();
+    } else {
+      renderLogin();
+    }
+  } catch {
+    /* Zählung ist optional */
+  }
+}
+
+/**
+ * Anonyme Installations-Zählung: jeder Server meldet einmal pro Tag nur eine
+ * Zufalls-Kennung und seine Version – keine IP, keine Adresse, keine Namen.
+ */
+function installStatsBlock() {
+  const stats = state.auth?.installs;
+  if (!stats || !stats.enabled || !stats.online || !stats.total) return null;
+  return el(
+    "div",
+    { class: "install-stats" },
+    el("span", { class: "install-stats-number" }, stats.total),
+    el("div", { class: "install-stats-text" },
+      el("strong", {}, "Server nutzen TeamPanel"),
+      el("span", {}, stats.active + " davon waren heute aktiv. Eigene Instanz meldet nur anonym – ohne IP und ohne Daten."),
+    ),
   );
 }
 
@@ -3718,8 +3758,9 @@ async function bootApp() {
       return;
     }
     const loginTarget = target === "dashboard" ? null : target;
-    if (loginTarget && VIEW_ROUTES[loginTarget]) rememberPendingView(loginTarget);
+          if (loginTarget && VIEW_ROUTES[loginTarget]) rememberPendingView(loginTarget);
     renderLogin();
+    void refreshInstallStats();
     if (authCode) {
       const [message, isError] = AUTH_FLASH[authCode] || AUTH_FLASH.error;
       toast(message, isError);
@@ -3740,6 +3781,7 @@ async function bootApp() {
       ? pending
       : "dashboard";
   await openView(wanted);
+  void refreshInstallStats();
   if (authCode) {
     const [message, isError] = AUTH_FLASH[authCode] || AUTH_FLASH.error;
     toast(message, isError);

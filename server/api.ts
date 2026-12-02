@@ -19,6 +19,7 @@ import {
   normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
 } from "./tasks.ts";
 import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState, setUpdateChannel } from "./update.ts";
+import { fetchInstallStats, installStats } from "./instances.ts";
 import { createQuestion, listQuestions, questionPostingState, QuestionError } from "./questions.ts";
 
 type Json = Record<string, unknown>;
@@ -116,7 +117,14 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       panel_name: panelName(),
       password_login: passwordLoginEnabled(config),
       discord: { enabled: config.enabled },
+      installs: installStats(),
     });
+  }
+
+  // Wie viele Server das Panel nutzen – auch auf der Login-Seite sichtbar.
+  if (parts[0] === "installs" && method === "GET") {
+    await fetchInstallStats();
+    return json(installStats());
   }
 
   if (parts[0] === "setup" && parts.length === 1 && method === "POST") {

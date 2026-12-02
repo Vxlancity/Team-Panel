@@ -974,6 +974,35 @@ input[type="checkbox"] {
 }
 .about-lead { margin: 0; color: var(--text-soft); font-size: 13px; line-height: 1.65; max-width: 720px; }
 .about-facts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.install-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(74, 222, 128, .06);
+}
+.install-stats-number {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  min-width: 52px;
+  padding: 8px 6px;
+  border: 1px solid rgba(74, 222, 128, .35);
+  border-radius: 10px;
+  background: rgba(74, 222, 128, .1);
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--accent-soft);
+}
+.install-stats-text { display: grid; gap: 3px; min-width: 0; }
+.install-stats-text strong { font-size: 13px; }
+.install-stats-text span { font-size: 12px; color: var(--text-soft); line-height: 1.5; }
 .about-points { display: grid; gap: 14px; margin-top: 14px; }
 .about-point { display: flex; gap: 11px; align-items: flex-start; }
 .about-point-icon {

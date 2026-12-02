@@ -3,6 +3,7 @@ import { join, normalize } from "node:path";
 import { handleApi } from "./api.ts";
 import { setupNeeded } from "./settings.ts";
 import { LOCAL_VERSION, startAutoCheck } from "./update.ts";
+import { registerInstance } from "./instances.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 
@@ -58,6 +59,8 @@ const server = Bun.serve({
 
 // Update-Check: beim Start und danach alle 6 Stunden.
 startAutoCheck();
+// Anonyme Installations-Zählung (höchstens eine Meldung pro Tag).
+registerInstance();
 
 // Damit das Panel den Server im Egg als "running" erkennt.
 console.log(`[team-panel] TeamPanel v${LOCAL_VERSION} listening on ${server.hostname}:${server.port}`);

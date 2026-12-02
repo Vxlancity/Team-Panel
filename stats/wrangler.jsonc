@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "team-panel-installationen",
+  "main": "worker.js",
+  "compatibility_date": "2026-01-01",
+  // D1-Datenbank einmal anlegen (npx wrangler d1 create team-panel-installationen),
+  // die zurückgegebene database_id hier eintragen und das Schema einspielen
+  // (npx wrangler d1 execute team-panel-installationen --remote --file=schema.sql).
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "team-panel-installationen",
+      "database_id": "HIER-DIE-DATABASE-ID-EINTRAGEN"
+    }
+  ]
+}

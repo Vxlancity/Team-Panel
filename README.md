@@ -9,6 +9,8 @@ Pterodactyl/FeatherPanel-Bun-Egg.
 
 Lizenz: MIT – das Panel darf frei genutzt, verändert und weitergegeben werden.
 
+[![TeamPanel-Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fteam-panel-installationen.vxlancity.workers.dev%2Fshields)](https://github.com/Vxlancity/Team-Panel#wer-nutzt-teampanel)
+
 ## Lokal starten
 
 ```bash
@@ -57,6 +59,7 @@ Server-Variablen ergänzen (Startup-Seite des Servers):
 | `PANEL_NAME` | Fallback-Anzeigename, falls bei der Einrichtung keiner gesetzt wurde |
 | `GITHUB_REPO` | `Vxlancity/Team-Panel` – Update-Check und Fragen-Tab |
 | `GITHUB_TOKEN` | optional für den Update-Check; für den Fragen-Tab nötig, mit Schreibrecht für Issues (`issues:write` oder `repo`) |
+| `INSTALL_STATS_OPT_OUT` | `1` schaltet die anonyme Installations-Zählung ab (siehe unten) |
 
 **Start-Erkennung** (Startup-Seite, „Running when the console shows"):
 
@@ -163,6 +166,26 @@ Die alten Links `/?view=fragen` funktionieren weiter. Wer eine geschützte Adres
 öffnet, landet nach der Anmeldung wieder dort. Die Seite **Über** (im Seitenmenü, oben in der
 Kopfzeile und mobil als „?"-Knopf) erklärt in Kürze, was das Panel ist und warum es gebaut
 wird: selbst gehostet statt Abo pro Nutzer.
+
+## Wer nutzt TeamPanel
+
+Die Seite **Über** zeigt, auf wie vielen Servern das Panel läuft. Jeder Server meldet sich
+höchstens einmal pro Tag beim Zähler – gesendet wird nur ein SHA-256-Hash einer beim ersten
+Start zufällig erzeugten Kennung (`settings.install_id`) und die installierte Version. Keine
+IP, keine Adresse, keine Namen, keine Paneldaten; der Zähler speichert nur den Hash.
+
+- Gezählt werden Server, die sich in den letzten 30 Tagen gemeldet haben (die Seite zeigt
+  zusätzlich, wie viele heute aktiv waren).
+- Abschalten: `INSTALL_STATS_OPT_OUT=1` im Egg bzw. in der `.env`. Anderer Zähler:
+  `INSTALL_STATS_URL=https://…`.
+- Ist der Zähler nicht erreichbar, zeigt das Panel einfach keine Zahl – sonst ändert sich nichts.
+- Das Badge oben im README liest dieselbe Zahl vom Zähler.
+
+Der Zähler selbst liegt in `stats/` (Cloudflare Worker + D1): `POST /ping` zählt einen Server,
+`GET /stats` liefert `active`/`total`, `GET /shields` liefert das Badge für shields.io.
+Deployen: `npx wrangler d1 create team-panel-installationen`, die `database_id` in
+`stats/wrangler.jsonc` eintragen, dann `npx wrangler d1 execute team-panel-installationen
+--remote --file=stats/schema.sql` und `npx wrangler deploy` in `stats/`.
 
 ## Fragen-Tab
 
