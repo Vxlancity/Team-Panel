@@ -360,17 +360,25 @@ async function fetchReleases(repo: string, includePrerelease: boolean): Promise<
   releases: ReleaseInfo[];
   error: string | null;
 }> {
-  const list = await github(`/repos/${repo}/releases?per_page=100`);
-  if (list.ok && Array.isArray(list.data)) {
-    const releases = (list.data as GithubRelease[])
-      .filter((r) => !r.draft)
-      .map(toRelease)
-      .filter((r): r is ReleaseInfo => Boolean(r))
-      .filter((r) => includePrerelease || !r.prerelease);
-    if (releases.length) {
-      releases.sort((a, b) => compareVersions(b.version, a.version));
-      return { releases, error: null };
+  // Die Listen-API kann das neueste Release kurzzeitig auslassen; /releases/latest
+  // wird deshalb zusätzlich gelesen und per Tag zusammengeführt.
+  const [list, newest] = await Promise.all([
+    github(`/repos/${repo}/releases?per_page=100`),
+    github(`/repos/${repo}/releases/latest`),
+  ]);
+  if ((list.ok && Array.isArray(list.data)) || (newest.ok && newest.data)) {
+    const raw: GithubRelease[] = [];
+    if (list.ok && Array.isArray(list.data)) raw.push(...(list.data as GithubRelease[]));
+    if (newest.ok && newest.data) raw.push(newest.data as GithubRelease);
+    const byTag = new Map<string, ReleaseInfo>();
+    for (const item of raw) {
+      const release = toRelease(item);
+      if (!release || item.draft) continue;
+      if (!includePrerelease && release.prerelease) continue;
+      byTag.set(release.tag, release);
     }
+    const releases = [...byTag.values()].sort((a, b) => compareVersions(b.version, a.version));
+    if (releases.length) return { releases, error: null };
   } else if (list.error && list.status !== 404) {
     return { releases: [], error: list.error };
   }
