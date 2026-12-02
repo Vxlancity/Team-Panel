@@ -1,6 +1,6 @@
 {
   "name": "team-panel",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Selbst gehostetes Team-Panel: Teamprofile, Aufgaben-Routing (Owner-Warteliste) und Besprechungen.",
   "license": "MIT",
   "private": false,

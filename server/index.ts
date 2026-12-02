@@ -13,10 +13,15 @@ async function serveStatic(pathname: string): Promise<Response> {
     return new Response("Forbidden", { status: 403 });
   }
   if (existsSync(candidate) && statSync(candidate).isFile()) {
-    return new Response(Bun.file(candidate));
+    return new Response(Bun.file(candidate), {
+      // Bei neuen Dateinamen sofort ausliefern, alte Assets aber zwischengespeichert lassen.
+      headers: { "cache-control": rel.startsWith("img/") ? "public, max-age=86400" : "no-cache" },
+    });
   }
-  // SPA-Fallback
-  return new Response(Bun.file(join(PUBLIC_DIR, "index.html")));
+  // SPA-Fallback: jede Unter-URL (z. B. /fragen, /ueber) liefert das Panel aus.
+  return new Response(Bun.file(join(PUBLIC_DIR, "index.html")), {
+    headers: { "cache-control": "no-cache" },
+  });
 }
 
 const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);

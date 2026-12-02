@@ -201,4 +201,16 @@ CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_at);
 CREATE INDEX IF NOT EXISTS idx_task_labels_label ON task_labels(label);
 CREATE INDEX IF NOT EXISTS idx_task_checklist_task ON task_checklist(task_id, position, id);
 CREATE INDEX IF NOT EXISTS idx_task_dependencies_dep ON task_dependencies(depends_on_id);
+
+-- Fragen-Tab: Jede Frage wird zusätzlich als GitHub-Issue gespiegelt.
+CREATE TABLE IF NOT EXISTS questions (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  title        TEXT NOT NULL,
+  body         TEXT NOT NULL,
+  author_id    INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  issue_number INTEGER,
+  issue_url    TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_questions_created ON questions(id DESC);
 `);

@@ -55,8 +55,8 @@ Server-Variablen ergänzen (Startup-Seite des Servers):
 | `PORT` / `SERVER_PORT` | Port, auf dem das Panel lauscht (muss eine Allocation sein) |
 | `DATA_DIR` | z. B. `/home/container/data` – dort liegt `panel.db` |
 | `PANEL_NAME` | Fallback-Anzeigename, falls bei der Einrichtung keiner gesetzt wurde |
-| `GITHUB_REPO` | `Vxlancity/Team-Panel` für den Update-Check |
-| `GITHUB_TOKEN` | optional, hebt das GitHub-API-Limit von 60 Anfragen/Stunde an |
+| `GITHUB_REPO` | `Vxlancity/Team-Panel` – Update-Check und Fragen-Tab |
+| `GITHUB_TOKEN` | optional für den Update-Check; für den Fragen-Tab nötig, mit Schreibrecht für Issues (`issues:write` oder `repo`) |
 
 **Start-Erkennung** (Startup-Seite, „Running when the console shows"):
 
@@ -140,6 +140,58 @@ Das Client-Secret wird **verschlüsselt** in der Datenbank abgelegt und nie wied
 Dafür muss einmalig `TEAMPANEL_SECRET` (beliebige lange Zufallszeichenkette) im Egg bzw. in der
 `.env` gesetzt sein; ohne diesen Schlüssel lässt sich nur `DISCORD_CLIENT_SECRET` aus der
 Umgebung verwenden. „Gespeicherte Discord-Daten löschen“ entfernt nur die Panel-Werte.
+
+## Adressen und "Über"
+
+Jede Ansicht hat eine eigene URL. Ein Reload bleibt auf der Ansicht, und Links lassen sich
+direkt teilen:
+
+| Ansicht | Adresse |
+|---|---|
+| Übersicht | `/` |
+| Board | `/board` |
+| Aufgaben | `/aufgaben` |
+| Teamprofile | `/teamprofile` |
+| Besprechungen | `/besprechungen` |
+| Fragen & Ideen | `/fragen` |
+| Mitglieder | `/mitglieder` |
+| Einstellungen (Owner) | `/einstellungen` |
+| Administration (Owner) | `/admin` |
+| Über TeamPanel | `/ueber` |
+
+Die alten Links `/?view=fragen` funktionieren weiter. Wer eine geschützte Adresse ohne Login
+öffnet, landet nach der Anmeldung wieder dort. Die Seite **Über** (im Seitenmenü, oben in der
+Kopfzeile und mobil als „?"-Knopf) erklärt in Kürze, was das Panel ist und warum es gebaut
+wird: selbst gehostet statt Abo pro Nutzer.
+
+## Fragen-Tab
+
+Unter **Fragen** kann jedes angemeldete Mitglied eine Frage oder Idee an das Team richten.
+Die Frage wird sofort als GitHub-Issue angelegt und bleibt zusätzlich im Panel sichtbar:
+Titel, Beschreibung, Autor und der Link zum Issue. Die Diskussion läuft im Issue; das Panel
+ist die Eingabe- und Lesefläche, keine zweite Kommentarspalte.
+
+Damit das funktioniert, braucht der Server:
+
+| Variable | Zweck |
+|---|---|
+| `GITHUB_REPO` | Ziel-Repository, z. B. `Vxlancity/Team-Panel` |
+| `GITHUB_TOKEN` | Token mit Schreibrecht für Issues (`issues:write` oder `repo`) |
+
+Das Panel legt die Labels `idea` und `question` bei Bedarf selbst an. Fehlt der Token oder
+ist das Repository für ihn nicht erreichbar (401/404), zeigt der Tab eine Setup-Meldung und
+deaktiviert das Absenden. Bei anderen GitHub-Fehlern – etwa einem Token mit nur Leserecht –
+schlägt das Absenden mit einer klaren Meldung fehl; Titel und Beschreibung bleiben dabei im
+Formular erhalten. Der Token wird nie an den Browser ausgeliefert.
+Ist das Repository öffentlich, warnt der Tab ausdrücklich vor der Veröffentlichung von
+Titel, Beschreibung, Panel-URL, Anzeigename und Benutzername; der Knopf heißt dann
+**Öffentlich posten**.
+
+Jedes Mitglied findet im Tab eine Anleitung (**Anleitung: Issue erstellen**, im Panel als
+Knopf oben rechts und als aufklappbare Karte). Sie erklärt Schritt für Schritt: GitHub
+öffnen, Titel und Beschreibung formulieren, Label `idea` setzen, **Submit new issue** und den
+Link im Team teilen – mit Direktlinks zu `…/issues/new` und `…/issues`. Fehlt der Token,
+nennt die Anleitung den direkten Weg über GitHub (Eintrag erscheint dann nicht im Panel).
 
 ## Administration
 

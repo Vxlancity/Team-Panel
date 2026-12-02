@@ -19,6 +19,7 @@ import {
   normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
 } from "./tasks.ts";
 import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState } from "./update.ts";
+import { createQuestion, listQuestions, questionPostingState, QuestionError } from "./questions.ts";
 
 type Json = Record<string, unknown>;
 
@@ -64,12 +65,17 @@ function requestToday(req: Request): string {
   return isValidDueDate(value) ? value : todayIso();
 }
 
-/** Öffentlicher Callback, den der Owner im Discord Developer Portal einträgt. */
-function suggestedRedirect(req: Request): string {
+/** Öffentliche Adresse des Panels – auch hinter einem Reverse-Proxy. */
+function requestOrigin(req: Request): string {
   const proto = (req.headers.get("x-forwarded-proto") || new URL(req.url).protocol.replace(":", "")).split(",")[0].trim();
   const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || new URL(req.url).host).split(",")[0].trim();
   const safeProto = proto === "https" || proto === "http" ? proto : "https";
-  return `${safeProto}://${host}/api/auth/discord/callback`;
+  return `${safeProto}://${host}`;
+}
+
+/** Öffentlicher Callback, den der Owner im Discord Developer Portal einträgt. */
+function suggestedRedirect(req: Request): string {
+  return `${requestOrigin(req)}/api/auth/discord/callback`;
 }
 
 /** Stand der Discord-Anmeldung – für Einstellungen, ohne Secret auszugeben. */
@@ -392,6 +398,38 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       all_teams: q.allTeams.all(),
       counts: countsFor(visible, me.id, today),
     });
+  }
+
+  // ---------- Fragen & Ideen (Fragen-Tab) ----------
+  if (parts[0] === "questions" && parts.length === 1 && method === "GET") {
+    return json({
+      questions: listQuestions(),
+      posting: await questionPostingState(),
+    });
+  }
+
+  if (parts[0] === "questions" && parts.length === 1 && method === "POST") {
+    const b = await body(req);
+    const title = str(b.title).trim();
+    const description = str(b.body).trim();
+    if (title.length < 3 || title.length > 120) {
+      return json({ error: "Der Titel braucht 3–120 Zeichen." }, 400);
+    }
+    if (description.length < 5 || description.length > 4000) {
+      return json({ error: "Die Beschreibung braucht 5–4000 Zeichen." }, 400);
+    }
+    try {
+      const question = await createQuestion({
+        title,
+        body: description,
+        member: me,
+        panelUrl: requestOrigin(req),
+      });
+      return json({ question }, 201);
+    } catch (err) {
+      if (err instanceof QuestionError) return json({ error: err.message, code: err.code }, err.status);
+      throw err;
+    }
   }
 
   // ---------- Update (GitHub) ----------

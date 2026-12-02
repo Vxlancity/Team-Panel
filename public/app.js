@@ -13,6 +13,10 @@ const state = {
   teamsData: [],
   membersData: [],
   meetingsData: [],
+  questionsData: [],
+  questionsPosting: null,
+  questionsError: "",
+  questionDraft: null,
   update: null,
   updateLog: [],
   auth: null,
@@ -32,6 +36,7 @@ async function api(path, options = {}) {
   if (!res.ok) {
     if (res.status === 401 && state.me) {
       state.me = null;
+      state.questionDraft = null;
       renderLogin();
     }
     // Server-Fehler tragen ihre Erklärung in `message` (Update) oder `error`.
@@ -58,6 +63,20 @@ function el(tag, attrs = {}, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+/** Dezentes Wasserzeichen: Made by Vxlancity. */
+function creditLine() {
+  return el(
+    "a",
+    {
+      href: "https://discord.com/users/1422272718459633664",
+      target: "_blank",
+      rel: "noopener noreferrer",
+      title: "Vxlancity (@craftcore14) auf Discord",
+    },
+    "Vxlancity · Discord",
+  );
 }
 
 /** Enter/Leertaste auf klickbaren Zeilen und Karten. */
@@ -179,6 +198,16 @@ const PIXEL_ICONS = {
     "#.....#.",
     "#######.",
     "........",
+  ],
+  questions: [
+    "..####..",
+    ".#....#.",
+    "#......#",
+    ".....##.",
+    "....##..",
+    "...##...",
+    "........",
+    "...##...",
   ],
   target: [
     "...##...",
@@ -446,6 +475,7 @@ function authShell(card) {
           loginPoint("board", "Kanban-Board mit Drag & Drop"),
           loginPoint("update", "Update-Check direkt im Panel"),
         ),
+        el("div", { class: "credit" }, "Made by ", creditLine()),
       ),
       card,
     ),
@@ -483,9 +513,18 @@ function renderLogin() {
                 body: { username: formEl.username.value, password: formEl.password.value },
               });
               state.me = member;
+              state.questionDraft = null;
+              state.questionsError = "";
               if (state.auth) state.auth.setup_needed = false;
               await loadBoot();
-              state.view = "dashboard";
+              const pending = takePendingView();
+              const wanted = canSeeView(viewFromPath() || "") ? viewFromPath() : pending;
+              if (wanted && wanted !== "dashboard" && canSeeView(wanted)) {
+                await openView(wanted);
+              } else {
+                state.view = "dashboard";
+                syncViewUrl();
+              }
               await refreshTasks();
               render();
             } catch (err) {
@@ -586,18 +625,27 @@ function renderSetup() {
             },
           });
           state.me = created;
+          state.questionDraft = null;
+          state.questionsError = "";
           if (state.auth) {
             state.auth.setup_needed = false;
             state.auth.panel_name = created.panel_name;
           }
           await loadBoot();
           await refreshTasks();
-          if (discordFirstOwner) {
+          const pending = takePendingView();
+          const wanted = canSeeView(viewFromPath() || "") ? viewFromPath() : pending;
+          if (wanted && wanted !== "dashboard" && canSeeView(wanted)) {
+            await openView(wanted);
+            toast("Panel eingerichtet.");
+          } else if (discordFirstOwner) {
             state.view = "settings";
+            syncViewUrl();
             await loadSettings();
             toast("Panel eingerichtet.");
           } else {
-            state.view = "dashboard";
+            state.view = viewFromPath() || "dashboard";
+            syncViewUrl();
             toast("Panel eingerichtet. Die Discord-Anmeldung richtest du unter Admin ein.");
           }
         } catch (err) {
@@ -736,6 +784,142 @@ async function loadMeetings() {
   state.meetingsData = data.meetings;
 }
 
+async function loadQuestions() {
+  try {
+    const data = await api("/questions");
+    state.questionsData = data.questions || [];
+    state.questionsPosting = data.posting || null;
+    state.questionsError = "";
+  } catch (err) {
+    state.questionsError = err.message;
+    throw err;
+  }
+}
+
+/* ---------------- URLs ---------------- */
+
+/**
+ * Jede Ansicht hat eine eigene Adresse. Ein Reload bleibt so auf der Ansicht
+ * und Links wie /fragen lassen sich direkt teilen.
+ */
+const VIEW_ROUTES = {
+  dashboard: "/",
+  board: "/board",
+  todos: "/aufgaben",
+  teams: "/teamprofile",
+  meetings: "/besprechungen",
+  questions: "/fragen",
+  members: "/mitglieder",
+  settings: "/einstellungen",
+  admin: "/admin",
+  about: "/ueber",
+};
+
+function viewFromPath(pathname = location.pathname) {
+  const clean = pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  for (const [view, route] of Object.entries(VIEW_ROUTES)) {
+    if (route === clean) return view;
+  }
+  if (clean === "/index.html") return "dashboard";
+  return null;
+}
+
+/** Hält die Adresszeile synchron zur Ansicht, ohne einen neuen History-Eintrag. */
+function syncViewUrl() {
+  const route = VIEW_ROUTES[state.view];
+  if (!route || location.pathname === route) return;
+  try {
+    history.replaceState({ view: state.view }, "", route + location.hash);
+  } catch {
+    // Wenn History blockiert ist, bleibt die Seite einfach ohne URL-Update.
+  }
+}
+
+const FALLBACK_QUESTION_REPO = "Vxlancity/Team-Panel";
+const PENDING_VIEW_KEY = "tp_pending_view";
+const PENDING_VIEW_COOKIE = "tp_pending_view";
+
+function setPendingCookie(view = "questions") {
+  if (!VIEW_ROUTES[view]) return;
+  try {
+    document.cookie = PENDING_VIEW_COOKIE + "=" + encodeURIComponent(view) + "; Path=/; Max-Age=600; SameSite=Lax";
+  } catch {
+    // Dann bleibt nur der direkte Weg über die aktuelle URL.
+  }
+}
+
+function clearPendingCookie() {
+  try {
+    document.cookie = PENDING_VIEW_COOKIE + "=; Path=/; Max-Age=0; SameSite=Lax";
+  } catch {
+    // ignorieren
+  }
+}
+
+function readPendingCookie() {
+  try {
+    for (const part of document.cookie.split(";")) {
+      const [name, value] = part.trim().split("=");
+      if (name !== PENDING_VIEW_COOKIE || !value) continue;
+      const view = decodeURIComponent(value);
+      if (VIEW_ROUTES[view]) return view;
+    }
+  } catch {
+    // ignorieren
+  }
+  return null;
+}
+
+function rememberPendingView(view = "questions") {
+  if (!VIEW_ROUTES[view]) return;
+  try {
+    sessionStorage.setItem(PENDING_VIEW_KEY, view);
+  } catch {
+    // Privater Modus/Storage blockiert: Cookie als Fallback.
+    setPendingCookie(view);
+  }
+}
+
+function takePendingView() {
+  try {
+    const value = sessionStorage.getItem(PENDING_VIEW_KEY);
+    if (value) sessionStorage.removeItem(PENDING_VIEW_KEY);
+    if (value && VIEW_ROUTES[value]) return value;
+  } catch {
+    // Cookie unten prüfen.
+  }
+  const fromCookie = readPendingCookie();
+  if (fromCookie) clearPendingCookie();
+  return fromCookie;
+}
+
+async function openQuestionsView() {
+  state.view = "questions";
+  syncViewUrl();
+  try {
+    await loadQuestions();
+  } catch {
+    // Der Fehler steht in state.questionsError und wird in der Ansicht gezeigt.
+  }
+}
+
+/** Öffnet eine Ansicht, die über ihre URL aufgerufen wurde (Start oder Vor/Zurück). */
+async function openView(view) {
+  state.view = view || "dashboard";
+  syncViewUrl();
+  try {
+    if (view === "questions") await loadQuestions();
+    if (view === "teams") await loadTeams();
+    if (view === "meetings") await loadMeetings();
+    if (view === "members") await loadMembers();
+    if (view === "settings") await loadSettings();
+    if (view === "admin") await loadAdmin();
+  } catch {
+    // Fehler zeigen sich in der jeweiligen Ansicht bzw. im Toast des Ladens.
+  }
+  render();
+}
+
 async function loadSettings() {
   state.settings = await api("/settings");
 }
@@ -792,6 +976,7 @@ const NAV = [
   { id: "todos", icon: "todos", label: "Aufgaben" },
   { id: "teams", icon: "teams", label: "Teamprofile" },
   { id: "meetings", icon: "meetings", label: "Besprechungen" },
+  { id: "questions", icon: "questions", label: "Fragen" },
   { id: "members", icon: "members", label: "Mitglieder" },
   { id: "settings", icon: "settings", label: "Einstellungen", ownerOnly: true },
   { id: "admin", icon: "update", label: "Admin", ownerOnly: true },
@@ -820,12 +1005,18 @@ function sidebar() {
         {
           class: "nav-item" + (state.view === item.id ? " active" : ""),
           onclick: async () => {
+            if (state.view === item.id) return;
             state.view = item.id;
+            syncViewUrl();
             render();
             if (item.id === "board") { await refreshTasks(); render(); }
             if (item.id === "todos") await reload();
             if (item.id === "teams") { await loadTeams(); render(); }
             if (item.id === "meetings") { await loadMeetings(); render(); }
+            if (item.id === "questions") {
+              try { await loadQuestions(); } catch { /* Fehler wird in der Ansicht gezeigt. */ }
+              render();
+            }
             if (item.id === "members") { await loadMembers(); render(); }
             if (item.id === "settings") { await loadSettings(); render(); }
             if (item.id === "admin") { await loadAdmin(); render(); }
@@ -842,10 +1033,34 @@ function sidebar() {
     boot?.version
       ? el("div", { class: "small muted", style: "padding:8px 10px 0" }, "v" + boot.version)
       : null,
+    el(
+      "div",
+      { class: "nav-extra" },
+      el(
+        "button",
+        {
+          class: "nav-item" + (state.view === "about" ? " active" : ""),
+          onclick: () => openView("about"),
+        },
+        el("span", { class: "icon" }, pixelIcon("note")),
+        el("span", { class: "nav-about-label", title: "Über TeamPanel" }, "Über"),
+      ),
+    ),
     el("div", { class: "nav-sep" }),
     el(
       "div",
       { class: "who" },
+      el(
+        "button",
+        {
+          class: "who-icon",
+          type: "button",
+          title: "Über TeamPanel",
+          "aria-label": "Über TeamPanel",
+          onclick: () => openView("about"),
+        },
+        "?",
+      ),
       el("div", { class: "avatar" }, initials(boot?.member?.display_name)),
       el(
         "div",
@@ -862,6 +1077,10 @@ function sidebar() {
             await api("/logout", { method: "POST" });
             state.me = null;
             state.boot = null;
+            state.questionDraft = null;
+            state.questionsError = "";
+            try { sessionStorage.removeItem(PENDING_VIEW_KEY); } catch { /* ignorieren */ }
+            clearPendingCookie();
             await loadAuthConfig();
             renderLogin();
           },
@@ -869,6 +1088,7 @@ function sidebar() {
         "Abmelden",
       ),
     ),
+    el("div", { class: "credit sidebar-credit" }, "Made by ", creditLine()),
   );
 }
 
@@ -878,9 +1098,11 @@ const VIEW_EYEBROW = {
   todos: "TEAMPANEL · AUFGABEN",
   teams: "TEAMPANEL · GRUPPEN",
   meetings: "TEAMPANEL · BESPRECHUNGEN",
+  questions: "TEAMPANEL · FRAGEN",
   members: "TEAMPANEL · MITGLIEDER",
   settings: "TEAMPANEL · EINSTELLUNGEN",
   update: "TEAMPANEL · SYSTEM",
+  about: "TEAMPANEL · ÜBER",
 };
 
 function topbar(title, actions = []) {
@@ -895,8 +1117,25 @@ function topbar(title, actions = []) {
     ),
     el("div", { class: "spacer" }),
     el("span", { class: "live-chip", title: "Panel erreichbar" }, el("span", { class: "live-dot" }), "ONLINE"),
+    el(
+      "button",
+      { class: "ghost" + (state.view === "about" ? " is-active" : ""), type: "button", title: "Über TeamPanel", onclick: () => openView("about") },
+      "Über",
+    ),
     ...actions,
   );
+}
+
+const ISSUE_GUIDE_ID = "issue-guide";
+
+function openIssueGuide(ev) {
+  ev?.preventDefault();
+  // Scrollen statt neu rendern – der Entwurf im Formular bleibt dabei erhalten.
+  const guide = document.getElementById(ISSUE_GUIDE_ID);
+  if (!guide) return;
+  guide.open = true;
+  guide.scrollIntoView({ behavior: "smooth", block: "center" });
+  guide.focus({ preventScroll: true });
 }
 
 function render() {
@@ -906,7 +1145,9 @@ function render() {
     ? [el("button", { class: "primary", onclick: () => openCreateTask() }, "+ Neue Aufgabe")]
     : view === "meetings"
       ? [el("button", { class: "primary", onclick: () => openCreateMeeting() }, "+ Besprechung")]
-      : [];
+      : view === "questions"
+        ? [el("button", { class: "ghost", onclick: openIssueGuide }, "Anleitung: Issue erstellen")]
+        : [];
 
   const title = {
     dashboard: "Übersicht",
@@ -914,11 +1155,14 @@ function render() {
     todos: "Aufgaben",
     teams: "Teamprofile",
     meetings: "Besprechungen",
+    questions: "Fragen & Ideen",
+    about: "Über TeamPanel",
     members: "Mitglieder",
     settings: "Einstellungen",
     admin: "Administration",
   }[view];
 
+  syncViewUrl();
   app.replaceChildren(
     el("div", { class: "shell" }, sidebar(), el("main", { class: "main" }, topbar(title, actions), el("div", { class: "content" }, viewContent()))),
   );
@@ -933,9 +1177,11 @@ function viewContent() {
     case "todos": return todosView();
     case "teams": return teamsView();
     case "meetings": return meetingsView();
+    case "questions": return questionsView();
     case "members": return membersView();
     case "settings": return settingsView();
     case "admin": return adminView();
+    case "about": return aboutView();
     default: return el("div");
   }
 }
@@ -983,7 +1229,7 @@ function dashboardView() {
               "button",
               {
                 class: "primary",
-                onclick: async () => { state.view = "todos"; state.filter = "overdue"; await reload(); },
+                onclick: async () => { state.view = "todos"; state.filter = "overdue"; syncViewUrl(); await reload(); },
               },
               "Ansehen",
             ),
@@ -1008,7 +1254,7 @@ function dashboardView() {
               "button",
               {
                 class: "primary",
-                onclick: async () => { state.view = "admin"; await loadAdmin(); render(); },
+                onclick: async () => { state.view = "admin"; syncViewUrl(); await loadAdmin(); render(); },
               },
               "Ansehen",
             ),
@@ -1073,7 +1319,7 @@ function dashboardView() {
         assigned.length
           ? el("div", { class: "list" }, ...assigned.map(taskRow))
           : el("div", { class: "empty" }, "Nichts offen. Gute Arbeit."),
-        el("button", { class: "ghost small", style: "margin-top:12px", onclick: () => { state.view = "todos"; state.filter = "assigned"; reload(); } }, "Alle anzeigen →"),
+        el("button", { class: "ghost small", style: "margin-top:12px", onclick: () => { state.view = "todos"; state.filter = "assigned"; syncViewUrl(); reload(); } }, "Alle anzeigen →"),
       ),
       el(
         "div",
@@ -1164,7 +1410,7 @@ function boardView() {
         { class: "board-actions" },
         el("span", { class: "counter-pill", title: "offen / gesamt" }, el("span", { class: "counter-dot" }), openCount + " / " + tasks.length),
         el("span", { class: "ghost-pill" }, (boot.members ? boot.members.length : 0) + " Mitglieder"),
-        el("button", { class: "ghost-pill", onclick: async () => { state.view = "todos"; await reload(); } }, "Liste"),
+        el("button", { class: "ghost-pill", onclick: async () => { state.view = "todos"; syncViewUrl(); await reload(); } }, "Liste"),
         el("button", { class: "primary", onclick: () => openCreateTask() }, "+ Neue Aufgabe"),
       ),
     ),
@@ -2399,6 +2645,242 @@ function openCreateMeeting() {
   render();
 }
 
+/* ---------------- Fragen & Ideen ---------------- */
+
+function questionsView() {
+  const questions = state.questionsData || [];
+  const posting = state.questionsPosting;
+  const configured = Boolean(posting?.configured);
+  const loadError = state.questionsError;
+  const isPublic = configured && posting?.repo_private === false;
+  const visibilityUnknown = configured && posting?.repo_private === null;
+  const submitLabel = isPublic ? "Öffentlich posten" : "Frage posten";
+
+  const draft = state.questionDraft || {};
+  const titleInput = el("input", {
+    id: "question-title",
+    maxlength: "120",
+    placeholder: "z. B. Wie sollen wir neue Mitglieder einarbeiten?",
+    autocomplete: "off",
+    value: draft.title || "",
+  });
+  const bodyInput = el("textarea", {
+    id: "question-body",
+    maxlength: "4000",
+    placeholder: "Kontext, warum es wichtig ist, und was du dir wünschst …",
+    value: draft.body || "",
+  });
+  const submit = el("button", { class: "primary", type: "submit" }, submitLabel);
+  if (!configured || loadError) submit.disabled = true;
+
+  const form = el(
+    "form",
+    {
+      onsubmit: async (ev) => {
+        ev.preventDefault();
+        const title = titleInput.value.trim();
+        const description = bodyInput.value.trim();
+        // Der Toast rendert das Panel neu – der Entwurf überlebt den Fehler.
+        state.questionDraft = { title, body: description };
+        if (title.length < 3 || title.length > 120) {
+          toast("Der Titel braucht 3–120 Zeichen.", true);
+          setTimeout(() => document.getElementById("question-title")?.focus(), 0);
+          return;
+        }
+        if (description.length < 5 || description.length > 4000) {
+          toast("Die Beschreibung braucht 5–4000 Zeichen.", true);
+          setTimeout(() => document.getElementById("question-body")?.focus(), 0);
+          return;
+        }
+        submit.disabled = true;
+        submit.textContent = "Wird gesendet …";
+        try {
+          await api("/questions", { method: "POST", body: { title, body: description } });
+        } catch (err) {
+          toast(err.message, true);
+          submit.disabled = false;
+          submit.textContent = submitLabel;
+          return;
+        }
+        state.questionDraft = null;
+        titleInput.value = "";
+        bodyInput.value = "";
+        try {
+          await loadQuestions();
+        } catch {
+          // Die Frage ist angelegt; die Liste lädt beim nächsten Öffnen nach.
+        }
+        render();
+        toast("Frage angelegt und als GitHub-Issue gespeichert.");
+      },
+    },
+    field("Titel", titleInput),
+    field("Beschreibung", bodyInput),
+    el(
+      "div",
+      { class: "question-actions" },
+      el("span", { class: "small muted" }, "Titel 3–120 Zeichen · Beschreibung 5–4000 Zeichen"),
+      submit,
+    ),
+  );
+
+  const formCard = el(
+    "div",
+    { class: "card" },
+    el(
+      "div",
+      { class: "spread", style: "margin-bottom:12px" },
+      el("h2", { style: "margin:0" }, "Frage stellen"),
+      el(
+        "span",
+        { class: "pill " + (configured ? "assigned" : "waiting"), title: posting?.reason || "GitHub-Zugriff ist konfiguriert." },
+        configured ? "GitHub verbunden" : "GitHub fehlt",
+      ),
+    ),
+    configured
+      ? el("p", { class: "muted small", style: "margin:0 0 14px" },
+          "Deine Frage wird sofort als GitHub-Issue gespeichert. Dort kann das Team antworten und diskutieren.")
+      : el("div", { class: "notice warn", style: "padding:12px 14px;margin-bottom:14px" },
+          el("div", { class: "small" },
+            posting?.reason || (loadError ? "Der GitHub-Status konnte nicht geladen werden." : "Der GitHub-Status wird geladen …")),
+          el("div", { class: "small muted", style: "margin-top:6px" },
+            "Nötig: ", el("code", {}, "GITHUB_TOKEN"),
+            " mit Schreibrecht für Issues (issues:write oder repo) und ", el("code", {}, "GITHUB_REPO"), ".")),
+    isPublic
+      ? el("div", { class: "notice warn", style: "padding:12px 14px;margin-bottom:14px" },
+          el("div", { class: "small" },
+            el("b", {}, "Dieses Repository ist öffentlich. "),
+            "Titel, Beschreibung, Panel-URL, Anzeigename und Benutzername erscheinen auf GitHub. Poste keine vertraulichen Inhalte."))
+      : null,
+    visibilityUnknown
+      ? el("div", { class: "notice warn", style: "padding:12px 14px;margin-bottom:14px" },
+          el("div", { class: "small" },
+            "Die Sichtbarkeit des Repositories konnte nicht geprüft werden. Prüfe vor dem Posten, ob es öffentlich ist."))
+      : null,
+    form,
+  );
+
+  const howCard = questionsGuideCard(posting, loadError);
+
+  const listCard = el(
+    "div",
+    { class: "card" },
+    el("div", { class: "spread", style: "margin-bottom:14px" },
+      el("h2", { style: "margin:0" }, loadError ? "Fragen" : "Fragen (" + questions.length + ")"),
+      questions.length ? el("span", { class: "small muted" }, "Neueste zuerst") : null),
+    questions.length
+      ? el("div", { class: "question-list" }, ...questions.map(questionCard))
+      : el("div", { class: "empty" }, loadError ? "Fragen konnten nicht geladen werden." : "Noch keine Frage. Stell die erste."),
+  );
+
+  return el("div", { class: "grid", style: "gap:20px" },
+    loadError
+      ? el("div", { class: "notice warn", style: "padding:14px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap" },
+          el("div", { style: "flex:1;min-width:0" },
+            el("div", { class: "small" }, el("b", {}, "Fragen konnten nicht geladen werden.")),
+            el("div", { class: "small muted", style: "margin-top:4px" }, loadError)),
+          el("button", {
+            class: "small",
+            onclick: async () => {
+              try { await loadQuestions(); } catch { /* Fehler bleibt sichtbar. */ }
+              render();
+            },
+          }, "Erneut laden"))
+      : null,
+    el("div", { class: "grid cols-2" }, formCard, howCard),
+    listCard,
+  );
+}
+
+function questionsGuideCard(posting, loadError) {
+  const repo = posting?.repo || FALLBACK_QUESTION_REPO;
+  const repoBase = "https://github.com/" + repo;
+
+  // Ohne Token kann das Panel nichts anlegen – dann der direkte Weg in GitHub.
+  const manualSteps = !posting?.configured && !loadError
+    ? [
+        "Das Panel kann gerade nicht selbst posten (GitHub-Zugriff fehlt). Öffne dann das Formular direkt auf GitHub und wähle das Label idea – im Panel erscheint dieser Eintrag dann nicht automatisch.",
+      ]
+    : [];
+
+  const guide = el(
+    "details",
+    { class: "question-guide", id: ISSUE_GUIDE_ID },
+    el("summary", {}, "Anleitung: Issue erstellen"),
+    el("div", { class: "question-guide-body" },
+      el("div", { class: "stack small" },
+        el("div", { class: "muted" }, "So erstellst du ein Issue auf GitHub, Schritt für Schritt:"),
+        ...[
+          ["1.", "Melde dich bei GitHub an und öffne das Issue-Formular."],
+          ["2.", "Titel: eine kurze Frage oder Idee in einem Satz. Beschreibung: Kontext, warum es wichtig ist, und was du dir wünschst."],
+          ["3.", "Wähle rechts im Formular unter Labels den Eintrag idea – damit das Team die Frage findet."],
+          ["4.", "Klicke auf Submit new issue. GitHub öffnet das neue Issue und gibt ihm eine Nummer, etwa #12."],
+          ["5.", "Teile den Link zum Issue im Team, damit alle antworten können."],
+        ].map(([step, text]) => el("div", { class: "guide-step" }, el("b", {}, step + " "), text)),
+        ...manualSteps.map((text) => el("div", { class: "guide-step" }, text)),
+        el("div", { class: "muted" }, "Tipp: Beantworte in der Beschreibung drei Punkte – Was möchtest du? Warum ist es wichtig? Was muss dabei beachtet werden?"),
+      ),
+      el("div", { class: "guide-links" },
+        el("a", { class: "chip", href: repoBase + "/issues/new", target: "_blank", rel: "noopener noreferrer" }, "Issue direkt auf GitHub erstellen"),
+        el("a", { class: "chip", href: repoBase + "/issues", target: "_blank", rel: "noopener noreferrer" }, "Alle Issues ansehen")),
+    ),
+  );
+
+  return el(
+    "div",
+    { class: "card" },
+    el("h2", {}, "So läuft es"),
+    el("div", { class: "stack small muted" },
+      el("div", {}, "1. Du formulierst die Frage hier im Panel."),
+      el("div", {}, "2. Das Panel legt sie als GitHub-Issue mit den Labels idea und question an."),
+      el("div", {}, "3. Antworten und Diskussion laufen im Issue; im Panel bleibt die Frage sichtbar."),
+    ),
+    guide,
+    el("div", { class: "small muted", style: "margin-top:14px" },
+      "Repository: ", el("code", {}, repo)),
+    el("div", { class: "small muted", style: "margin-top:8px" },
+      "Jedes angemeldete Mitglied kann Fragen stellen und alle Fragen lesen. Der Autor ist der angemeldete Panel-Account."),
+  );
+}
+
+function questionCard(question) {
+  return el(
+    "article",
+    { class: "question-item" },
+    el(
+      "div",
+      { class: "question-top" },
+      el(
+        "div",
+        { class: "grow" },
+        el("div", { class: "question-title" }, question.title),
+        el(
+          "div",
+          { class: "question-meta" },
+          el("span", { class: "avatar avatar-mini" }, initials(question.author)),
+          el("span", {}, question.author),
+          el("span", { "aria-hidden": "true" }, "·"),
+          el("span", {}, when(question.created_at)),
+        ),
+      ),
+      question.issue_url
+        ? el(
+            "a",
+            {
+              class: "chip",
+              href: question.issue_url,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              title: "Issue #" + question.issue_number + " auf GitHub öffnen",
+            },
+            "GitHub #" + question.issue_number,
+          )
+        : null,
+    ),
+    el("p", { class: "question-body" }, question.body),
+  );
+}
+
 /* ---------------- Einstellungen ---------------- */
 
 function settingsView() {
@@ -2965,21 +3447,169 @@ function updatesView() {
   );
 }
 
+/* ---------------- Über TeamPanel ---------------- */
+
+function aboutPoint(icon, title, text) {
+  return el(
+    "div",
+    { class: "about-point" },
+    el("span", { class: "about-point-icon" }, pixelIcon(icon)),
+    el("div", {}, el("div", { class: "about-point-title" }, title), el("div", { class: "small muted" }, text)),
+  );
+}
+
+function aboutCompareRow(label, teamPanel, others) {
+  return el(
+    "div",
+    { class: "about-rule" },
+    el("span", { class: "about-rule-label" }, label),
+    el("span", { class: "about-rule-yes" }, teamPanel),
+    el("span", { class: "about-rule-no" }, others),
+  );
+}
+
+function aboutView() {
+  const version = state.boot?.version;
+
+  return el(
+    "div",
+    { class: "about-page" },
+    el(
+      "section",
+      { class: "card about-hero" },
+      el("span", { class: "eyebrow" }, "WOFÜR DAS GANZE"),
+      el("h2", { class: "about-title" }, "Ein Panel für dein Team. Selbst gehostet. Ohne Abo."),
+      el("p", { class: "about-lead" },
+        "TeamPanel organisiert alles, was ein kleines Team im Alltag braucht: Aufgaben, Gruppen und Besprechungen – an einem Ort, mit einer Anmeldung. Es läuft auf deinem eigenen Server und deine Daten bleiben dort."),
+      el("div", { class: "about-facts" },
+        el("span", { class: "chip" }, "Eigener Server"),
+        el("span", { class: "chip" }, "Daten bleiben bei dir"),
+        el("span", { class: "chip" }, "Open Source · MIT"),
+        el("span", { class: "chip" }, "Über GitHub pflegbar"),
+        version ? el("span", { class: "chip" }, "Version v" + version) : null,
+      ),
+    ),
+    el(
+      "div",
+      { class: "grid cols-2" },
+      el(
+        "div",
+        { class: "card" },
+        el("h2", {}, "Was TeamPanel ist"),
+        el("div", { class: "about-points" },
+          aboutPoint("board", "Board und Aufgaben", "Kanban-Board mit Drag & Drop, eigene To-dos, eine Warteliste für Owners und die Zuweisung an Personen oder Gruppen – inklusive Fälligkeiten, Labels, Checklisten und blockierenden Abhängigkeiten."),
+          aboutPoint("teams", "Teamprofile", "Wer gehört zu welcher Gruppe? Teamprofile bündeln Mitglieder, damit die richtige Arbeit bei den richtigen Leuten landet."),
+          aboutPoint("meetings", "Besprechungen", "Termine planen und festhalten, was beschlossen wurde – ohne das Protokoll in einem zweiten Werkzeug zu suchen."),
+          aboutPoint("questions", "Fragen und Ideen", "Jede Frage aus dem Team wird als GitHub-Issue gespiegelt. Da, wo dein Team ohnehin arbeitet, und mit einer Anleitung im Tab."),
+          aboutPoint("update", "Update-Check", "Das Panel schaut selbst nach, ob es eine neue Version gibt, und sichert vor dem Update die Datenbank."),
+          aboutPoint("inbox", "Anmeldung wie im Team", "Discord-Login für den eigenen Server, lokale Konten als Fallback. Kein Passwort-Zoo für alle."),
+        ),
+      ),
+      el(
+        "div",
+        { class: "card" },
+        el("span", { class: "eyebrow" }, "WARUM WIR DAS BAUEN"),
+        el("h2", {}, "Weil die bekannten Angebote Geld kosten"),
+        el("div", { class: "about-text" },
+          el("p", {}, "Fast alle brauchbaren Team-Plattformen – Projekt-Boards, Gruppenverwaltung, Terminplanung – laufen als Abo: pro Nutzer und Monat, gestaffelt in kleine und größere Tarife. Bei einem kleinen Team, einem Discord-Server oder einer Freizeit-Community steht das in keinem Verhältnis zum Nutzen."),
+          el("p", {}, "Ältere, kostenlose Tools sind oft an ein einzelnes Werkzeug gebunden: eine Aufgaben-App hier, ein Terminplaner dort, ein Protokoll in Discord. Nichts kennt das andere, und am Ende sucht jeder alles doppelt."),
+          el("p", {}, "TeamPanel ist der Versuch, genau das zu schließen: ein kleines, ehrliches Panel, das Aufgaben, Gruppen und Besprechungen zusammenbringt, auf einem Server läuft, den wir ohnehin haben, und dessen Code offen bleibt, weil es unter MIT-Lizenz steht."),
+        ),
+        el("div", { class: "about-compare" },
+          el("div", { class: "about-rule head" },
+            el("span", {}, ""),
+            el("span", {}, "TeamPanel"),
+            el("span", {}, "Gängige Anbieter"),
+          ),
+          aboutCompareRow("Kosten", "Nur der Server, den du schon hast", "Monatliches Abo pro Nutzer"),
+          aboutCompareRow("Daten", "Bleiben auf deinem Server", "Liegen beim Anbieter"),
+          aboutCompareRow("Anmeldung", "Discord oder lokales Konto", "Meist nur E-Mail"),
+          aboutCompareRow("Anpassen", "Code offen, eigene Version möglich", "Nur so, wie der Anbieter es baut"),
+          aboutCompareRow("Grenzen", "Wächst mit dem Team, keinen Seat", "Limit je Tarif"),
+        ),
+      ),
+    ),
+    el(
+      "div",
+      { class: "card" },
+      el("h2", {}, "Ehrlich gesagt"),
+      el("div", { class: "about-text" },
+        el("p", {}, "TeamPanel ist kein fertiges Produkt mit Support-Vertrag. Es ist ein Panel, das für ein konkretes Team gebaut wird und mit ihm wächst. Wer es nutzt, sollte einen Server bedienen können – eine Bun-Installation im Pterodactyl-Egg oder ein kleiner Root-Server reicht."),
+        el("p", {}, "Das GitHub von Fragen nutzt die ohnehin vorhandene Infrastruktur. Der Token für den Fragen-Tab muss auf dem Server gesetzt sein; ohne ihn bleibt der Tab lesbar, aber das Posten wird über die Anleitung direkt auf GitHub erledigt."),
+      ),
+      el("div", { class: "inline", style: "margin-top:14px" },
+        el("a", { class: "chip", href: "https://github.com/" + FALLBACK_QUESTION_REPO, target: "_blank", rel: "noopener noreferrer" }, "Quellcode auf GitHub"),
+        el("button", { class: "chip", onclick: () => openView("questions") }, "Zu Fragen & Ideen"),
+      ),
+    ),
+    el("div", { class: "credit" }, "Made by ", creditLine()),
+  );
+}
+
 /* ---------------- Start ---------------- */
 
-(async function start() {
+/** Welche Ansicht gehört zur aktuellen Adresse? Unbekannte Pfade sind die Übersicht. */
+function initialView() {
+  const params = new URLSearchParams(location.search);
+  const legacy = params.get("view");
+  if (legacy) return VIEW_ROUTES[legacy] ? legacy : "dashboard";
+  // Unbekannte Pfade werden zur Übersicht umgeleitet, nicht als Ansicht behandelt.
+  return viewFromPath() || "dashboard";
+}
+
+/** Server nicht erreichbar: kurze Seite statt der Fragebogen-/Login-Seite. */
+function offlineView() {
+  return el(
+    "div",
+    { class: "login-wrap" },
+    el(
+      "div",
+      { class: "login-shell", style: "grid-template-columns:minmax(0, 460px);justify-content:center" },
+      el(
+        "div",
+        { class: "login-card" },
+        el("div", { class: "brand-name" }, state.auth?.panel_name || "TeamPanel"),
+        el("h2", { class: "setup-title" }, "Server nicht erreichbar"),
+        el("p", { class: "login-sub" },
+          "Das Panel antwortet gerade nicht – meist, weil der Server neu startet. Deine Anmeldung bleibt dabei erhalten."),
+        el("div", { class: "inline", style: "margin-top:14px" },
+          el("button", { class: "primary", onclick: () => location.reload() }, "Erneut versuchen")),
+        el("div", { class: "credit" }, "Made by ", creditLine()),
+      ),
+    ),
+  );
+}
+
+/** Darf das aktuelle Konto diese Ansicht sehen? */
+function canSeeView(view) {
+  if (view === "settings" || view === "admin") return Boolean(state.boot?.is_owner);
+  return Boolean(VIEW_ROUTES[view]);
+}
+
+/** Adressen wie /fragen ohne Login: nach dem Anmelden wieder dorthin. */
+async function bootApp() {
   const params = new URLSearchParams(location.search);
   const authCode = params.get("auth");
-  const targetView = params.get("view");
-  if (params.toString()) history.replaceState({}, "", location.pathname);
+  const target = initialView();
+  const hasQuery = params.toString() !== "";
+  if (hasQuery) history.replaceState({ view: target || "dashboard" }, "", (target && VIEW_ROUTES[target]) || location.pathname);
 
   await loadAuthConfig();
+  let reachedServer = true;
   try {
     await loadBoot();
   } catch {
     state.me = null;
+    reachedServer = false;
   }
   if (!state.me) {
+    // Nicht abmelden, nur weil der Server kurz weg ist.
+    if (!reachedServer && !authCode) {
+      app.replaceChildren(offlineView());
+      return;
+    }
+    const loginTarget = target === "dashboard" ? null : target;
+    if (loginTarget && VIEW_ROUTES[loginTarget]) rememberPendingView(loginTarget);
     renderLogin();
     if (authCode) {
       const [message, isError] = AUTH_FLASH[authCode] || AUTH_FLASH.error;
@@ -2992,17 +3622,37 @@ function updatesView() {
   } catch {
     state.tasks = [];
   }
-  if (targetView === "settings" && state.boot?.is_owner) {
-    state.view = "settings";
-    try {
-      await loadSettings();
-    } catch {
-      state.view = "dashboard";
-    }
-  }
-  render();
+  // Ein gemerktes Login-Ziel nur nehmen, wenn die Adresse selbst nichts vorgibt.
+  const pending = target === "dashboard" ? takePendingView() : null;
+  // Die Adresse gewinnt, danach ein gemerktes Ziel aus der Anmeldung.
+  const wanted = target && canSeeView(target)
+    ? target
+    : pending && canSeeView(pending)
+      ? pending
+      : "dashboard";
+  await openView(wanted);
   if (authCode) {
     const [message, isError] = AUTH_FLASH[authCode] || AUTH_FLASH.error;
     toast(message, isError);
   }
-})();
+}
+
+function start() {
+  bootApp();
+}
+
+start();
+
+// Zurück/Vorwärts im Browser bleibt bei der jeweiligen Ansicht.
+window.addEventListener("popstate", () => {
+  if (!state.me) return;
+  const view = viewFromPath() || "dashboard";
+  if (view === state.view) return;
+  const canSee = canSeeView(view);
+  if (!canSee) {
+    history.replaceState({ view: state.view }, "", VIEW_ROUTES[state.view] || "/");
+    toast("Diesen Bereich gibt es für dein Konto nicht.", true);
+    return;
+  }
+  openView(view);
+});
