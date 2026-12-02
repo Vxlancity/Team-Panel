@@ -135,10 +135,10 @@ export function registerInstance() {
   void reportIfDue();
 }
 
-async function reportIfDue() {
+async function reportIfDue(force = false) {
   const last = getSetting("install_last_report");
-  if (last && Date.now() - Date.parse(last) < REPORT_INTERVAL_MS) return;
-  if (reportedAt && Date.now() - reportedAt < REPORT_INTERVAL_MS) return;
+  if (!force && last && Date.now() - Date.parse(last) < REPORT_INTERVAL_MS) return;
+  if (!force && reportedAt && Date.now() - reportedAt < REPORT_INTERVAL_MS) return;
   reportedAt = Date.now();
   try {
     // Erst melden (setzt diesen Server auf „aktiv“), dann die neue Summe laden.
@@ -150,4 +150,10 @@ async function reportIfDue() {
   }
   setSetting("install_last_report", new Date().toISOString());
   await fetchInstallStats(true);
+}
+
+/** Nach einem Update sofort mit der neuen Version melden (für Zählung und Badge). */
+export function reportInstanceNow() {
+  if (!statsUrl()) return;
+  void reportIfDue(true);
 }

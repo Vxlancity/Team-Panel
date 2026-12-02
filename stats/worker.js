@@ -44,6 +44,21 @@ async function summary(env) {
   };
 }
 
+async function versions(env) {
+  const last = new Date(Date.now() - EXPIRE_MS).toISOString().slice(0, 10);
+  const rows = await env.DB.prepare(
+    "SELECT version, COUNT(*) AS n FROM servers WHERE last_seen >= ? GROUP BY version ORDER BY n DESC",
+  )
+    .bind(last)
+    .all();
+  const result = {};
+  for (const row of rows?.results ?? []) {
+    const version = typeof row.version === "string" ? row.version.trim() : "";
+    if (version) result["v" + version.replace(/^v/i, "")] = Number(row.n ?? 0);
+  }
+  return result;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -80,6 +95,11 @@ export default {
         .run();
 
       return json({ ok: true, ...(await summary(env)) }, 200, { "access-control-allow-origin": "*" });
+    }
+
+    // Wildcard-Versionen (z. B. „v0.6.2“ auf alle Repos) für Badges und README.
+    if (url.pathname.startsWith("/v/") || url.pathname === "/versions") {
+      return json(await versions(env));
     }
 
     if ((url.pathname === "/" || url.pathname === "/stats") && request.method === "GET") {

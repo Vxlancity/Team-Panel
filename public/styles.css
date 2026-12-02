@@ -1532,6 +1532,64 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
 .release-row button { flex: 0 0 auto; }
 
 /* ==========================================================================
+   Update-Seite
+   ========================================================================== */
+
+.up-page { display: grid; gap: 16px; }
+.up-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; }
+.up-version { font-family: var(--font-display); font-size: 30px; font-weight: 700; letter-spacing: -.02em; }
+.up-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 6px 0 10px; }
+.up-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.up-cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.up-col { display: grid; gap: 16px; min-width: 0; }
+.up-title { margin: 0; font-size: 15px; }
+.up-flow { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 12px; counter-reset: none; }
+.up-flow li { display: flex; gap: 11px; align-items: flex-start; }
+.up-flow-index {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  font-family: var(--font-pixel);
+  font-size: 11px;
+  color: var(--accent-soft);
+}
+.up-segment { display: inline-flex; padding: 3px; gap: 3px; margin-top: 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--inset); }
+.up-segment button { border: 0; background: transparent; color: var(--muted); padding: 6px 16px; border-radius: 8px; cursor: pointer; }
+.up-segment button.active { background: rgba(74, 222, 128, .14); color: var(--accent-soft); }
+.up-list { margin-top: 12px; display: grid; gap: 1px; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--border); }
+.up-versions { margin-top: 12px; }
+.up-versions > summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 6px 0; }
+.up-version-row { display: flex; align-items: center; gap: 11px; padding: 10px 12px; background: #0f1217; }
+.up-version-row:hover { background: #12171c; }
+.up-version-row.is-installed { background: rgba(74, 222, 128, .06); }
+.up-version-mark { width: 8px; flex: 0 0 auto; color: var(--accent); font-size: 10px; }
+.up-version-info { flex: 1; min-width: 0; }
+.up-version-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-weight: 600; font-size: 12.5px; }
+.up-version-action { flex: 0 0 auto; }
+.up-notes {
+  margin-top: 12px;
+  padding: 12px 14px;
+  max-height: 380px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-soft);
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+@media (max-width: 900px) {
+  .up-head { grid-template-columns: minmax(0, 1fr); }
+  .up-actions { justify-content: flex-start; }
+  .up-cols { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ==========================================================================
    Planung: Fälligkeiten, Labels, Checklisten, Blocker
    ========================================================================== */
 

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a0c0f" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="robots" content="noindex" />
+    <title>TeamPanel · Wartung</title>
+    <style>
+      :root {
+        --bg: #0a0c0f;
+        --card: #0e1116;
+        --border: #232832;
+        --text: #eef1f4;
+        --soft: #c9d0d9;
+        --muted: #98a1ae;
+        --accent: #4ade80;
+        --warn: #fcd34d;
+        --bad: #f87171;
+        color-scheme: dark;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        background: radial-gradient(900px 420px at 50% -10%, rgba(74, 222, 128, .1), transparent 70%), var(--bg);
+        color: var(--text);
+        font-family: "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+      }
+      main { width: min(560px, 100%); }
+      .eyebrow { color: var(--accent); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+      h1 { margin: 8px 0 6px; font-size: 26px; letter-spacing: -.02em; }
+      p { margin: 0; color: var(--soft); }
+      .card {
+        margin-top: 18px;
+        padding: 18px;
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        background: var(--card);
+      }
+      .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+      .count { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+      .bar { height: 8px; border-radius: 999px; background: #161b22; overflow: hidden; }
+      .bar > i {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #22c55e, #4ade80);
+        transition: width .6s ease;
+      }
+      .steps { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 8px; }
+      .steps li { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); font-size: 13px; }
+      .steps li .mark {
+        flex: 0 0 auto;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        border: 1px solid var(--border);
+        display: grid;
+        place-items: center;
+        font-size: 11px;
+        margin-top: 1px;
+      }
+      .steps li.done { color: var(--soft); }
+      .steps li.done .mark { border-color: rgba(74, 222, 128, .5); background: rgba(74, 222, 128, .12); color: var(--accent); }
+      .steps li.active { color: var(--text); }
+      .steps li.active .mark { border-color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
+      .steps li.failed { color: var(--bad); }
+      .steps li.failed .mark { border-color: var(--bad); color: var(--bad); }
+      .hint { margin-top: 16px; font-size: 12px; color: var(--muted); }
+      .elapsed { font-variant-numeric: tabular-nums; }
+      @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, .35); } 50% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0); } }
+      @media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } .steps li.active .mark { animation: none; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="eyebrow" id="panel-name">TeamPanel</div>
+      <h1 id="title">Panel wird aktualisiert</h1>
+      <p id="lead">Das Panel baut sich gerade neu auf. Die Seite aktualisiert sich von selbst, sobald alles bereit ist.</p>
+
+      <section class="card" aria-live="polite">
+        <div class="row">
+          <strong id="phase">Vorbereitung</strong>
+          <span class="count"><span id="percent">0&nbsp;%</span> · <span class="elapsed" id="elapsed">0:00</span></span>
+        </div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar"><i></i></div>
+        <ul class="steps" id="steps"></ul>
+        <p class="hint" id="hint">Datenbank wird gesichert, Code und Abhängigkeiten werden geholt, die Assets neu gebaut und ein Selbsttest gefahren. Das dauert meistens 30 bis 60 Sekunden.</p>
+      </section>
+    </main>
+
+    <script>
+      // Statische Wartungsseite: läuft auch dann, wenn die Anwendung gerade ersetzt wird.
+      var q = new URLSearchParams(location.search);
+      var token = q.get("t") || "";
+      if (q.get("name")) document.getElementById("panel-name").textContent = q.get("name");
+      var started = Date.now();
+      var last = null;
+      var wasUp = false;
+      var finished = false;
+
+      function elapsedLabel(ms) {
+        var s = Math.max(0, Math.floor(ms / 1000));
+        return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      }
+
+      function render(status) {
+        if (last && last.step_index != null && status.step_index != null && last.step_index > status.step_index) {
+          // Die neue Anwendung lebt schon, meldet aber noch keine erfolgten Schritte.
+          return;
+        }
+        last = status;
+        var steps = status.steps || [];
+        var total = steps.length || 1;
+        var doneCount = steps.filter(function (s) { return s.state === "done" || s.state === "failed"; }).length;
+        var running = steps.findIndex(function (s) { return s.state === "running"; });
+        var percent = Math.round(((running === -1 ? doneCount : running + 0.5) / total) * 100);
+        if (status.state === "ready" || status.state === "failed") percent = 100;
+        document.getElementById("percent").innerHTML = percent + "&nbsp;%";
+        document.getElementById("bar").setAttribute("aria-valuenow", String(percent));
+        document.getElementById("bar").firstElementChild.style.width = percent + "%";
+        document.getElementById("phase").textContent =
+          status.state === "ready" ? "Fertig" :
+          status.state === "failed" ? "Abgebrochen" :
+          (steps[running] && steps[running].label) || "Vorbereitung";
+        document.getElementById("elapsed").textContent = elapsedLabel(typeof status.elapsed_ms === "number" ? status.elapsed_ms : Date.now() - started);
+
+        var list = document.getElementById("steps");
+        list.replaceChildren();
+        steps.forEach(function (s) {
+          var li = document.createElement("li");
+          li.className = s.state === "done" ? "done" : s.state === "running" ? "active" : s.state === "failed" ? "failed" : "";
+          var mark = document.createElement("span");
+          mark.className = "mark";
+          mark.textContent = s.state === "done" ? "✓" : s.state === "failed" ? "!" : s.state === "running" ? "•" : "";
+          var text = document.createElement("span");
+          text.textContent = s.label + (s.detail ? " – " + s.detail : "");
+          li.append(mark, text);
+          list.append(li);
+        });
+
+        if (status.state === "failed") {
+          finished = true;
+          document.getElementById("title").textContent = "Update fehlgeschlagen";
+          document.getElementById("lead").textContent = status.error || "Das Update konnte nicht abgeschlossen werden.";
+          var hint = document.getElementById("hint");
+          hint.textContent = status.rollback === true
+            ? "Das Panel wurde auf die vorherige Version zurückgerollt und startet gerade neu. Diese Seite leitet dich in wenigen Sekunden weiter."
+            : "Die Datenbank ist gesichert. Starte den Server neu – er läuft mit der vorherigen Version weiter.";
+          setTimeout(poll, 4000);
+          return;
+        }
+
+        if (status.state === "ready") {
+          finished = true;
+          document.getElementById("title").textContent = "Update fertig";
+          document.getElementById("lead").textContent = "Das Panel läuft wieder" + (status.version ? " – Version v" + status.version : "") + ". Du wirst weitergeleitet.";
+          setTimeout(function () { location.replace("/"); }, 900);
+        }
+      }
+
+      function poll() {
+        var ctl = new AbortController();
+        var timer = setTimeout(function () { ctl.abort(); }, 6000);
+        fetch("/api/update/status?t=" + encodeURIComponent(token), { cache: "no-store", signal: ctl.signal })
+          .then(function (res) { clearTimeout(timer); return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
+          .then(function (r) {
+            if (!r.ok || !r.data || !r.data.state) return;
+            wasUp = true;
+            render(r.data);
+            if (!finished) {
+              // Während des Neuaufbaus geduldig weiterfragen.
+              setTimeout(poll, last.state === "running" ? 1500 : 700);
+            }
+          })
+          .catch(function () {
+            // Anwendung ist gerade weg (Neustart) – weiter warten.
+            if (!finished) setTimeout(poll, 800);
+          });
+      }
+      poll();
+    </script>
+  </body>
+</html>

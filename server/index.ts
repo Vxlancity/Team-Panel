@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { handleApi } from "./api.ts";
 import { setupNeeded } from "./settings.ts";
-import { LOCAL_VERSION, startAutoCheck } from "./update.ts";
+import { LOCAL_VERSION, maintenanceState, startAutoCheck } from "./update.ts";
 import { registerInstance } from "./instances.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
@@ -41,7 +41,12 @@ const server = Bun.serve({
       }
       if (path.startsWith("/health")) {
         return new Response(JSON.stringify({ ok: true }), {
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "cache-control": "no-store" },
+        });
+      }
+      if (path === "/maintenance") {
+        return new Response(Bun.file(join(PUBLIC_DIR, "maintenance.html")), {
+          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
         });
       }
       return await serveStatic(path);
@@ -61,6 +66,13 @@ const server = Bun.serve({
 startAutoCheck();
 // Anonyme Installations-Zählung (höchstens eine Meldung pro Tag).
 registerInstance();
+
+// Ist der Start ein Neustart aus dem Update? Dann meldet sich die Oberfläche
+// ohne Reload bei der Wartungsseite ab. Ein hängender Lauf wird als abgebrochen markiert.
+const maintenance = maintenanceState();
+if (maintenance.wasRunning) {
+  console.log("[update] Wartungsstatus vom letzten Update-Lauf übernommen (abgebrochen, falls kein Abschluss folgt).");
+}
 
 // Damit das Panel den Server im Egg als "running" erkennt.
 console.log(`[team-panel] TeamPanel v${LOCAL_VERSION} listening on ${server.hostname}:${server.port}`);

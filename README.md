@@ -317,9 +317,27 @@ und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hin
 4. `git pull --ff-only`.
 5. Installiert Abhängigkeiten nach, wenn sich `package.json` geändert hat. Schlägt das fehl,
    wird der Commit zurückgerollt, damit das Panel startfähig bleibt.
-6. Startet den Prozess neu – im Egg automatisch, lokal weist das Panel darauf hin.
+6. Baut die Assets neu (`server/build.ts`): jede Datei unter `public/` mit `.js` wird per
+   `bun build` gebündelt, dazu wird geprüft, dass `index.html`, `app.js`, `styles.css` und
+   `runtime.ts` da sind. Das Ergebnis landet mit Fingerabdruck in `.freebuff/build/manifest.json`.
+   Schlägt der Bau fehl (oder fehlt eine Kerndatei), wird auf den vorherigen Commit
+   zurückgerollt – eine halbfertige Version startet so nie.
+7. Startet den Prozess neu – im Egg automatisch, lokal weist das Panel darauf hin.
 
 Ein Update von Hand ist genauso möglich: `git pull && bun install` und Server neu starten.
+
+**Wartungsmodus während des Updates**
+
+Der Update-Knopf öffnet zuerst eine eigene Wartungsseite (`/maintenance`). Sie liegt als
+statische Datei in `public/` und ist deshalb auch dann erreichbar, wenn das Panel gerade
+alles neu aufbaut oder zwischen zwei Starts kurz weg ist. Die Seite zeigt die sechs Schritte
+(Repo-Stand, Datenbank sichern, Version wechseln, Abhängigkeiten, Assets bauen, Neustart)
+und den Fortschritt live über `GET /api/update/status?t=<Token>` – ohne Login, der Token
+gilt nur für diesen einen Lauf.
+
+Der eigentliche Lauf passiert im Hintergrund; ab dem Start bis zum Neustart ist das Panel
+bewusst für ca. 30–60 s in Wartung (je nach Leitung und Abhängigkeiten). Meldet sich das
+Panel danach wieder, springt die Seite automatisch auf die neue Version.
 Die Version wird nicht in der Datenbank gespeichert, ein Update verliert also keine Daten.
 
 **Backup zurückspielen**
@@ -407,9 +425,11 @@ server/api.ts       HTTP-Endpunkte
 server/tasks.ts     Aufgabenlogik, Sichtbarkeit, Zuweisung, Planung, Checklisten, Blocker
 server/settings.ts  Panel-Name und Ersteinrichtung
 server/discord.ts   Discord-OAuth, Guild-Prüfung, Konto-Verknüpfung
-server/update.ts    GitHub-Update-Check und Selbst-Update
+server/update.ts    GitHub-Update-Check, Selbst-Update und Wartungsstatus
+server/build.ts     Assets-Neubau und Prüfung beim Update
 server/index.ts     Bun-Server, statische Dateien
 public/             Frontend (Vanilla JS, kein Build-Schritt)
+public/maintenance.html  Wartungsseite während des Updates
 runtime.ts          Einstieg für `bun runtime.ts`
 ```
 

@@ -18,7 +18,7 @@ const state = {
   questionsError: "",
   questionDraft: null,
   update: null,
-  updateLog: [],
+  maintenance: false,
   auth: null,
   settings: null,
 };
@@ -3040,9 +3040,7 @@ function adminView() {
   const admin = boot.admin || {};
   const updateAvailable = Boolean(admin.update_available || state.update?.update_available);
 
-  const jumpToUpdate = async () => {
-    await loadUpdate();
-    render();
+  const jumpToUpdate = () => {
     document.querySelector("#admin-update")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
@@ -3240,319 +3238,233 @@ function botPreviewCard() {
 
 /* ---------------- Update ---------------- */
 
+/* ---------------- Update ---------------- */
+
+/**
+ * Wartungsseite: der Server schreibt seinen Fortschritt fort und die Seite fragt ihn
+ * ab. Sie wird vor dem Update geöffnet, damit niemand in eine gerade abbrechende
+ * Anwendung schaut, während Code und Assets neu gebaut werden.
+ */
+function openMaintenance(url) {
+  if (!url || state.maintenance) return;
+  state.maintenance = true;
+  location.href = new URL(url, location.origin).toString();
+}
+
+/** Stößt einen Versionswechsel an (Branch-Stand oder konkrete Version). */
+async function startUpdate(tag) {
+  const label = tag ? `Version ${tag}` : "den neuesten Branch-Stand";
+  const ok = confirm(
+    `Panel jetzt auf ${label} aktualisieren?\n\n` +
+      "· Datenbank wird vorher gesichert\n" +
+      "· Code und Assets werden neu gebaut\n" +
+      "· Das Panel startet danach neu (meist 30–60 Sekunden)",
+  );
+  if (!ok) return;
+  try {
+    // Folgeseite öffnen, bevor der Neuaufbau beginnt.
+    const startUrl = await api("/update/maintenance", { method: "POST" });
+    const res = await api(tag ? "/update/install" : "/update/apply", { method: "POST", body: tag ? { tag } : {} });
+    if (res.mode === "maintenance") {
+      openMaintenance(res.maintenance_url || startUrl.url);
+      return;
+    }
+    openMaintenance(startUrl.url);
+  } catch (err) {
+    toast(err.message, true);
+    state.maintenance = false;
+    render();
+  }
+}
+
+/** Rein numerischer Versionsvergleich für die Reihenfolge in der Liste. */
+function compareVersionStrings(a, b) {
+  const pa = String(a).split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split(/[.-]/).map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const left = pa[i] ?? 0;
+    const right = pb[i] ?? 0;
+    if (left !== right) return left > right ? 1 : -1;
+  }
+  return 0;
+}
+
+const UPDATE_FLOW = [
+  ["Stand holen", "git fetch und git pull – nur der Code, die Datenbank bleibt."],
+  ["Datenbank sichern", "Konsistenter Snapshot nach data/backups/ (die letzten 10 bleiben)."],
+  ["Abhängigkeiten", "Nur bei geänderter package.json: bun install."],
+  ["Assets neu bauen", "Alle Skripte werden gebündelt und geprüft. Baut etwas nicht, wird zurückgerollt."],
+  ["Neustart", "Der Prozess startet neu und die Wartungsseite leitet zurück ins Panel."],
+];
+
 function updatesView() {
   const u = state.update || {};
   const boot = state.boot || {};
   const current = u.current || boot.version || "–";
   const latest = u.latest || null;
   const available = Boolean(u.update_available);
-  const repo = u.repo || null;
-  const repoSource = u.repo_source;
-  // Ziel = das, was der Knopf wirklich installiert (Branch-Stand bzw. Release).
-  const targetVersion = u.target_version || (latest ? latest.version : null);
+  const targetVersion = u.target_version || null;
   const targetKind = u.target_kind;
-  const targetRef = u.target_ref;
   const channel = u.channel === "beta" ? "beta" : "stable";
   const releases = Array.isArray(u.releases) ? u.releases : [];
   const gitCheckout = u.git_checkout !== false;
-  const canInstall = (targetKind === "branch" || targetKind === "release") && gitCheckout;
+  const canInstall = gitCheckout && targetKind !== null;
 
-  const runCheck = async (ev) => {
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "Suche…";
-    try {
-      state.update = await api("/update/check", { method: "POST" });
-      state.updateLog = [];
-      syncUpdateBadge();
-      const u = state.update;
-      toast(
-        u.update_available
-          ? "Neue Version v" + (u.target_version || u.latest?.version || "?") + " verfügbar."
-          : u.status === "no-repo"
-            ? "Kein GitHub-Repository konfiguriert (GITHUB_REPO setzen)."
-            : u.status === "no-release"
-              ? "Repo verbunden, aber noch keine Version gefunden."
-              : u.status === "error"
-                ? "Update-Check fehlgeschlagen."
-                : "Das Panel ist aktuell.",
-        u.status === "error",
-      );
-      render();
-    } catch (err) {
-      toast(err.message, true);
-      btn.disabled = false;
-      btn.textContent = "Nach Updates suchen";
-    }
-  };
-
-  const runApply = async (ev) => {
-    const targetLabel = targetKind === "release" && targetRef ? `Version ${targetRef}` : "den neuesten Branch-Stand";
-    if (!confirm(`Panel jetzt auf ${targetLabel} aktualisieren? Die Datenbank wird vorher gesichert.`)) return;
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "Update läuft…";
-    try {
-      const res = targetKind === "release" && targetRef
-        ? await api("/update/install", { method: "POST", body: { tag: targetRef } })
-        : await api("/update/apply", { method: "POST" });
-      state.updateLog = res.steps || [];
-      toast(res.message);
-      if (res.restart_required) {
-        const seconds = (res.restart_in_seconds || 3) + 3;
-        setTimeout(() => location.reload(), seconds * 1000);
-        render();
-      } else {
-        await loadUpdate();
-        await reload();
-      }
-    } catch (err) {
-      // Fehlgeschlagene Updates liefern ihre Schritte mit – dauerhaft anzeigen.
-      if (err.data && Array.isArray(err.data.steps)) state.updateLog = err.data.steps;
-      toast(err.message, true);
-      btn.disabled = false;
-      btn.textContent = "Update installieren";
-      render();
-    }
-  };
-
-  const runInstallTag = async (tag, ev) => {
-    if (!confirm(`Version ${tag} installieren? Die Datenbank wird vorher gesichert, das Panel startet danach neu.`)) return;
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "Wird installiert…";
-    try {
-      const res = await api("/update/install", { method: "POST", body: { tag } });
-      state.updateLog = res.steps || [];
-      toast(res.message);
-      if (res.restart_required) {
-        const seconds = (res.restart_in_seconds || 3) + 3;
-        setTimeout(() => location.reload(), seconds * 1000);
-        render();
-      } else {
-        await loadUpdate();
-        await reload();
-      }
-    } catch (err) {
-      if (err.data && Array.isArray(err.data.steps)) state.updateLog = err.data.steps;
-      toast(err.message, true);
-      btn.disabled = false;
-      btn.textContent = "Installieren";
-      render();
-    }
-  };
-
-  const runChannel = async (next, ev) => {
+  const changeChannel = async (next, ev) => {
     if (next === channel) return;
-    const label = next === "beta" ? "Beta" : "Stable";
-    if (!confirm(`Auf den ${label}-Kanal wechseln? Die Update-Prüfung läuft danach neu.`)) return;
-    const btn = ev.currentTarget;
-    btn.disabled = true;
-    btn.textContent = "Wird gewechselt…";
+    const button = ev.currentTarget;
+    button.disabled = true;
     try {
       state.update = await api("/update/channel", { method: "POST", body: { channel: next } });
-      state.updateLog = [];
-      toast(next === "beta" ? "Beta-Kanal aktiv. Vorabversionen werden angeboten." : "Stable-Kanal aktiv. Nur finale Versionen werden angeboten.");
-      render();
+      syncUpdateBadge();
+      toast(next === "beta" ? "Beta-Kanal aktiv – Vorabversionen werden angeboten." : "Stable-Kanal aktiv – nur finale Versionen.");
     } catch (err) {
       toast(err.message, true);
-      btn.disabled = false;
-      btn.textContent = label;
-      render();
     }
+    render();
   };
 
+  const checkNow = async () => {
+    try {
+      state.update = await api("/update/check", { method: "POST" });
+      syncUpdateBadge();
+      toast(state.update.update_available
+        ? "Neue Version v" + state.update.target_version + " verfügbar."
+        : "Das Panel ist aktuell.");
+    } catch (err) {
+      toast(err.message, true);
+    }
+    render();
+  };
+
+  const installTag = (ev) => {
+    const tag = ev.currentTarget.getAttribute("data-tag");
+    if (tag) startUpdate(tag);
+  };
+
+  // ---------- Kopf: Version, Status, Hauptaktion ----------
+  const header = el(
+    "div",
+    { class: "card up-head" },
+    el(
+      "div",
+      { class: "up-head-main" },
+      el("div", { class: "up-version" }, "v" + current),
+      el("div", { class: "up-meta" },
+        el("span", { class: "pill " + (available ? "waiting" : "done") },
+          available ? "v" + (targetVersion || "?") + " verfügbar" : "aktuell"),
+        el("span", { class: "muted small" }, u.checked_at ? "zuletzt geprüft " + when(u.checked_at) : "noch nicht geprüft"),
+        el("span", { class: "muted small" }, channel === "beta" ? "Beta-Kanal" : "Stable-Kanal"),
+        el("span", { class: "muted small" }, u.repo || "kein Repository"),
+      ),
+      el("div", { class: "muted small" },
+        gitCheckout
+          ? "Vor dem Update wird die Datenbank gesichert. Danach bauen Code und Assets neu, das Panel startet automatisch neu."
+          : "Kein Git-Checkout erkannt – Updates lassen sich hier nur ansehen. Manuell: git pull && bun install, danach neu starten."),
+    ),
+    el(
+      "div",
+      { class: "up-actions" },
+      available && canInstall
+        ? el("button", { class: "primary", onclick: () => startUpdate(null) }, "Auf v" + targetVersion + " aktualisieren")
+        : el("button", { class: "primary", disabled: canInstall ? undefined : true, onclick: () => startUpdate(null) }, "Update installieren"),
+      el("button", { class: "ghost", onclick: checkNow }, "Nach Updates suchen"),
+      u.repo
+        ? el("a", { class: "chip", href: "https://github.com/" + u.repo, target: "_blank", rel: "noreferrer" }, "GitHub ↗")
+        : null,
+    ),
+  );
+
+  // ---------- Was beim Update passiert ----------
+  const flowCard = el(
+    "div",
+    { class: "card" },
+    el("h2", { class: "up-title" }, "Was beim Update passiert"),
+    el("ol", { class: "up-flow" },
+      ...UPDATE_FLOW.map(([title, text], index) =>
+        el("li", {},
+          el("span", { class: "up-flow-index" }, index + 1),
+          el("div", {},
+            el("strong", {}, title),
+            el("div", { class: "muted small" }, text))))),
+  );
+
+  // ---------- Kanal ----------
   const channelCard = el(
     "div",
     { class: "card" },
     el("div", { class: "spread" },
-      el("h2", { style: "margin:0" }, "Update-Kanal"),
-      el("span", { class: "pill " + (channel === "beta" ? "waiting" : "done") }, channel === "beta" ? "Beta" : "Stable"),
-    ),
-    el("p", { class: "muted small" },
-      "Stable bekommt nur finale Versionen. Beta nimmt zusätzlich Vorabversionen (z. B. v0.7.0-beta.1) – praktisch zum Testen, aber nicht für den Alltag."),
-    el("div", { class: "inline", style: "margin-top:10px" },
-      el("button", { class: channel === "stable" ? "primary" : "ghost", onclick: (ev) => runChannel("stable", ev) }, "Stable"),
-      el("button", { class: channel === "beta" ? "primary" : "ghost", onclick: (ev) => runChannel("beta", ev) }, "Beta"),
-    ),
-    !gitCheckout
-      ? el("div", { class: "small muted", style: "margin-top:10px" }, "Kanal wechseln ist auch ohne Git-Checkout möglich; installieren lässt sich hier dann nichts.")
-      : null,
+      el("h2", { class: "up-title" }, "Kanal"),
+      el("span", { class: "pill " + (channel === "beta" ? "waiting" : "done") }, channel === "beta" ? "Beta" : "Stable")),
+    el("div", { class: "up-segment" },
+      el("button", { class: channel === "stable" ? "active" : "", onclick: (ev) => changeChannel("stable", ev) }, "Stable"),
+      el("button", { class: channel === "beta" ? "active" : "", onclick: (ev) => changeChannel("beta", ev) }, "Beta")),
+    el("div", { class: "muted small", style: "margin-top:10px" },
+      channel === "beta"
+        ? "Beta nimmt zusätzlich Vorabversionen (z. B. v0.7.0-beta.1) – zum Testen, nicht für den Alltag."
+        : "Stable bekommt nur finale Versionen."),
   );
 
-  const releasesCard = releases.length
-    ? el(
-        "div",
-        { class: "card" },
+  // ---------- Versionen ----------
+  const versionList = el("div", { class: "up-list" },
+    ...releases.map((r) => {
+      const installed = r.version === current;
+      const newer = !installed && compareVersionStrings(r.version, current) > 0;
+      return el("div", { class: "up-version-row" + (installed ? " is-installed" : "") },
+        el("div", { class: "up-version-mark" }, installed ? "●" : ""),
+        el("div", { class: "up-version-info" },
+          el("div", { class: "up-version-name" },
+            "v" + r.version,
+            r.prerelease ? el("span", { class: "pill waiting" }, "Beta") : null,
+            newer ? el("span", { class: "pill" }, "neuer") : null),
+          el("div", { class: "muted small" },
+            r.published_at ? new Date(r.published_at).toLocaleDateString("de-DE") : "Git-Tag")),
+        el("div", { class: "up-version-action" },
+          installed
+            ? el("span", { class: "small muted" }, "installiert")
+            : el("button", {
+                class: "ghost small",
+                disabled: gitCheckout ? undefined : true,
+                "data-tag": r.tag,
+                onclick: installTag,
+              }, "Installieren")));
+    }));
+
+  const versionsCard = el(
+    "div",
+    { class: "card" },
+    el("div", { class: "spread" },
+      el("h2", { class: "up-title" }, "Versionen"),
+      el("span", { class: "muted small" }, channel === "beta" ? "Stable + Beta" : "nur Stable")),
+    gitCheckout
+      ? el("p", { class: "muted small" }, "Jede Version lässt sich installieren – auch eine ältere (Downgrade). Danach baut sich das Panel neu.")
+      : el("p", { class: "muted small" }, "Liste nur zur Anzeige – installieren geht nur im Git-Checkout."),
+    !releases.length
+      ? el("div", { class: "muted small" }, "Noch keine Versionen – „Nach Updates suchen“ startet eine Prüfung.")
+      : releases.length > 3
+        ? el("details", { class: "up-versions" },
+            el("summary", {}, "Alle " + releases.length + " Versionen anzeigen"),
+            versionList)
+        : versionList,
+  );
+
+  // ---------- Changelog ----------
+  const notesCard = latest
+    ? el("div", { class: "card" },
         el("div", { class: "spread" },
-          el("h2", { style: "margin:0" }, "Versionen"),
-          el("span", { class: "small muted" }, channel === "beta" ? "Stable + Beta" : "Nur Stable"),
-        ),
-        el("p", { class: "muted small" },
-          "Jede gelistete Version lässt sich installieren – auch eine ältere. Vorher wird die Datenbank gesichert; danach startet das Panel neu."),
-        el("div", { class: "release-list" }, ...releases.map((r) => {
-          const installed = r.version === current;
-          return el(
-            "div",
-            { class: "release-row" },
-            el("div", { class: "grow" },
-              el("div", { class: "release-name" },
-                "v" + r.version,
-                r.prerelease ? el("span", { class: "pill waiting", style: "margin-left:7px" }, "Beta") : null),
-              el("div", { class: "small muted" },
-                r.published_at ? new Date(r.published_at).toLocaleDateString("de-DE") : "Tag",
-                " · ", r.tag),
-            ),
-            installed
-              ? el("span", { class: "pill done" }, "installiert")
-              : el("button", {
-                  class: "ghost small",
-                  disabled: !gitCheckout,
-                  title: gitCheckout ? "Version " + r.tag + " installieren" : "Nur mit Git-Checkout möglich",
-                  onclick: (ev) => runInstallTag(r.tag, ev),
-                }, "Installieren"),
-          );
-        })),
-      )
+          el("h2", { class: "up-title" }, "Release " + latest.tag),
+          latest.url ? el("a", { class: "small", href: latest.url, target: "_blank", rel: "noreferrer" }, "auf GitHub ↗") : null),
+        el("div", { class: "muted small" },
+          latest.name + (latest.published_at ? " · " + new Date(latest.published_at).toLocaleDateString("de-DE") : "")),
+        el("div", { class: "up-notes" }, latest.notes || "Kein Changelog hinterlegt."))
     : null;
 
-  return el(
-    "div",
-    { class: "grid", style: "gap:20px" },
-    available
-      ? el(
-          "div",
-          { class: "card notice ok" },
-          el("h2", { style: "margin:0 0 6px" }, "Update verfügbar"),
-          el("div", { class: "muted small" },
-            "Installiert: v" + current + " · Verfügbar: v" + (targetVersion || "?") +
-              (targetRef ? " (" + targetRef + ")" : "")),
-        )
-      : null,
-    el(
-      "div",
-      { class: "grid cols-3" },
-      el(
-        "div",
-        { class: "card" },
-        el("div", { class: "stat-value" }, "v" + current),
-        el("div", { class: "stat-label" }, "Installierte Version"),
-      ),
-      el(
-        "div",
-        { class: "card" },
-        el("div", { class: "stat-value" }, targetVersion ? "v" + targetVersion : "–"),
-        el("div", { class: "stat-label" },
-          targetVersion
-            ? targetKind === "branch"
-              ? "Update-Ziel (" + (targetRef || "Branch") + ")"
-              : "Neueste Version (Release)"
-            : "Kein Update-Ziel gefunden"),
-      ),
-      el(
-        "div",
-        { class: "card" },
-        el("div", { class: "stat-value", style: "font-family:var(--font-sans);font-size:14px;font-weight:600;word-break:break-all" }, repo || "nicht gesetzt"),
-        el("div", { class: "stat-label" }, repoSource === "git" ? "Repository (aus Git-Remote)" : "Repository (GITHUB_REPO)"),
-      ),
-    ),
-    channelCard,
-    releasesCard,
-    el(
-      "div",
-      { class: "card" },
-      el(
-        "div",
-        { class: "spread" },
-        el("h2", { style: "margin:0" }, "Aktionen"),
-        el("span", { class: "muted small" },
-          u.checked_at ? "Zuletzt geprüft: " + when(u.checked_at) : "Noch nicht geprüft"),
-      ),
-      el("div", { class: "inline", style: "margin-top:12px" },
-        el("button", { onclick: runCheck }, "Nach Updates suchen"),
-        available && canInstall
-          ? el("button", { class: "primary", onclick: runApply }, "Update installieren")
-          : null,
-        repo
-          ? el(
-              "a",
-              { class: "chip", href: "https://github.com/" + repo, target: "_blank", rel: "noreferrer" },
-              "GitHub öffnen ↗",
-            )
-          : null,
-      ),
-      u.error ? el("div", { class: "muted small", style: "margin-top:12px;color:var(--danger)" }, u.error) : null,
-      available && !canInstall
-        ? el("div", { class: "muted small", style: "margin-top:12px" },
-            "Dieses Update lässt sich nicht automatisch einspielen, weil kein Git-Checkout mit Upstream erkannt wurde. Bitte manuell aktualisieren: git pull && bun install, danach neu starten.")
-        : null,
-    ),
-    latest && targetVersion && latest.version === targetVersion
-      ? el(
-          "div",
-          { class: "card" },
-          el("h2", {}, "Changelog " + latest.tag),
-          el("div", { class: "muted small", style: "margin-bottom:10px" },
-            latest.name,
-            latest.published_at ? " · " + new Date(latest.published_at).toLocaleDateString("de-DE") : "",
-            latest.prerelease ? " · Vorabversion" : "",
-            latest.url
-              ? el("a", { href: latest.url, target: "_blank", rel: "noreferrer", style: "margin-left:8px" }, "Release ansehen ↗")
-              : null,
-          ),
-          el("pre", { class: "changelog" }, latest.notes || "Kein Changelog hinterlegt."),
-        )
-      : null,
-    latest && targetVersion && latest.version !== targetVersion
-      ? el(
-          "div",
-          { class: "card" },
-          el("h2", {}, "Letztes GitHub-Release"),
-          el("div", { class: "muted small" },
-            "v" + latest.version + " ist nicht das Update-Ziel (installiert wird v" + targetVersion +
-              ") – der Changelog wird deshalb nicht angezeigt.",
-            latest.url
-              ? el("a", { href: latest.url, target: "_blank", rel: "noreferrer", style: "margin-left:8px" }, "Release ansehen ↗")
-              : null),
-        )
-      : null,
-    state.updateLog && state.updateLog.length
-      ? el(
-          "div",
-          { class: "card" },
-          el("h2", {}, "Letztes Update"),
-          el("div", { class: "timeline" }, ...state.updateLog.map((line) =>
-            el("div", { class: "timeline-item" }, el("div", { class: "small" }, String(line))),
-          )),
-        )
-      : null,
-    !repo
-      ? el(
-          "div",
-          { class: "card notice warn" },
-          el("h2", {}, "Repository einrichten"),
-          el("div", { class: "stack small muted" },
-            el("div", {}, "Setze im Egg die Variable ", el("b", {}, "GITHUB_REPO=dein-name/team-panel"), "."),
-            el("div", {}, "Verglichen wird der Upstream-Branch (z. B. origin/main) – GitHub-Releases liefern nur den Changelog."),
-            el("div", {}, "Optional: ", el("b", {}, "GITHUB_TOKEN"), " für höhere API-Limits (60 Anfragen/Stunde ohne Token)."),
-            el("div", {}, "Updates laufen über ", el("b", {}, "git pull --ff-only"), " – der Server muss also per Git-Repo installiert sein."),
-          ),
-        )
-      : null,
-    el(
-      "div",
-      { class: "card" },
-      el("h2", {}, "So funktioniert das Selbst-Update"),
-      el("div", { class: "stack small muted" },
-        el("div", {}, "1. Beim Start und alle 6 Stunden prüft das Panel den Stand des Upstream-Branches und die Releases des gewählten Kanals."),
-        el("div", {}, "2. Owner sehen hier Changelog, Kanalwahl und einen Update-Knopf."),
-        el("div", {}, "3. Vor jedem Update – auch vor einem Downgrade – wird die Datenbank konsistent nach data/backups/ gesichert (die letzten 10 bleiben)."),
-        el("div", {}, "4. Stable folgt dem Branch; Beta darf ein neueres Vorab-Release auschecken. Eine ältere Version lässt sich über die Versionsliste installieren."),
-        el("div", {}, "5. Danach git pull bzw. git checkout; bei geänderter package.json werden Abhängigkeiten nachgezogen – schlägt das fehl, wird zurückgerollt."),
-        el("div", {}, "6. Im Egg startet der Prozess neu – lokal bitte selbst neu starten. Ein ausgecheckter Tag führt über den Update-Knopf zurück auf den Branch."),
-        el("div", {}, "Lokale Code-Änderungen blockieren das Update bewusst, damit nichts überschrieben wird."),
-      ),
-    ),
+  return el("div", { class: "up-page" },
+    header,
+    u.error ? el("div", { class: "card notice warn" }, u.error) : null,
+    el("div", { class: "up-cols" },
+      el("div", { class: "up-col" }, flowCard, channelCard, versionsCard),
+      el("div", { class: "up-col" }, notesCard)),
   );
 }
 

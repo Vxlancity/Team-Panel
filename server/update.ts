@@ -2,10 +2,13 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkS
 import { join } from "node:path";
 import { db } from "./db.ts";
 import { getSetting, setSetting } from "./settings.ts";
+import { buildAssets } from "./build.ts";
+import { reportInstanceNow } from "./instances.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const DATA_DIR = process.env.DATA_DIR || "./data";
 const CACHE_FILE = join(DATA_DIR, "update-cache.json");
+const MAINTENANCE_FILE = join(DATA_DIR, "maintenance.json");
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 Stunden
 const KEEP_BACKUPS = 10;
 
@@ -405,6 +408,97 @@ async function fetchReleases(repo: string, includePrerelease: boolean): Promise<
   return { releases: [], error: tags.error ?? null };
 }
 
+/* ---------------- Wartungsmodus ---------------- */
+
+/**
+ * Während eines Updates bauen sich Code und Assets neu. Solange das läuft, zeigt
+ * die Oberfläche eine Wartungsseite mit Fortschritt statt Anfragen ins Leere laufen
+ * zu lassen. Der Stand liegt in data/, damit auch der neu gestartete Prozess ihn
+ * noch kennt.
+ */
+export type MaintenanceStep = { label: string; state: "pending" | "running" | "done" | "failed"; detail?: string };
+
+export type MaintenanceStatus = {
+  state: "running" | "ready" | "failed";
+  version: string;
+  from: string;
+  to: string | null;
+  steps: MaintenanceStep[];
+  step_index: number;
+  started_at: string;
+  elapsed_ms: number;
+  finished_at: string | null;
+  /** Zufallswert aus der Wartungs-URL – nur wer sie kennt, sieht die Details. */
+  token: string;
+  error: string | null;
+  rollback: boolean;
+  restart_required: boolean;
+};
+
+let maintenance: MaintenanceStatus | null = null;
+
+function persistMaintenance() {
+  if (!maintenance) return;
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(MAINTENANCE_FILE, JSON.stringify(maintenance, null, 2), "utf8");
+  } catch {
+    /* Fortschritt ist optional */
+  }
+}
+
+function readMaintenanceFile(): MaintenanceStatus | null {
+  try {
+    if (!existsSync(MAINTENANCE_FILE)) return null;
+    const data = JSON.parse(readFileSync(MAINTENANCE_FILE, "utf8")) as MaintenanceStatus;
+    return data && typeof data === "object" && Array.isArray(data.steps) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Stand für den neuen Prozess: ein Lauf, der nach dem Neustart noch als „running“
+ * markiert ist, war abgebrochen – die neue Version läuft aber. Erst wenn der Lauf
+ * älter als RUN_GRACE_MS ist, ist das sicher (der Neuaufbau selbst braucht nur
+ * Sekunden); ein fertiger Lauf bleibt kurz liegen, damit die Wartungsseite ihn sieht.
+ */
+export function maintenanceState(): { wasRunning: boolean; status: MaintenanceStatus | null } {
+  const saved = readMaintenanceFile();
+  if (!saved) return { wasRunning: false, status: null };
+  const running = saved.state === "running";
+  const old = running
+    ? runAgeMinutes(saved) >= RUN_TIMEOUT_MINUTES
+    : Date.now() - Date.parse(saved.finished_at || saved.started_at) > 10 * 60 * 1000;
+  if (old) {
+    clearMaintenance();
+    return { wasRunning: false, status: null };
+  }
+  maintenance = saved;
+  return { wasRunning: running, status: saved };
+}
+
+export function getMaintenance(): MaintenanceStatus | null {
+  return maintenance;
+}
+
+/**
+ * Die Wartungsseite fragt mit ihrem Token. Nach einem Neustart hat der neue Prozess
+ * den Stand nicht mehr im Speicher – dann zählt die Datei, und der Fortschritt
+ * springt auf „fertig“ (der Prozess, der es beendet hätte, ist schon weg).
+ */
+export function maintenanceForToken(token: string): MaintenanceStatus | null {
+  // Immer die Datei lesen: ein zweiter Prozess kann den Stand verändert haben.
+  const current = readMaintenanceFile() ?? maintenance;
+  if (!current || !token || current.token !== token) return null;
+  if (current.state === "running" && runAgeMinutes(current) >= RUN_TIMEOUT_MINUTES) {
+    current.state = "failed";
+    current.error = current.error || "Der Update-Lauf wurde beim Neustart unterbrochen. Das Panel läuft mit der vorherigen Version – bitte neu starten und erneut installieren.";
+    current.restart_required = false;
+  }
+  return { ...current, elapsed_ms: Date.now() - Date.parse(current.started_at) };
+}
+
 /* ---------------- Cache ---------------- */
 
 function persist() {
@@ -664,312 +758,441 @@ export type ApplyResult = {
   restart_in_seconds: number | null;
   from: string;
   to: string | null;
+  /** "maintenance" = Oberfläche jetzt auf /maintenance?t=… umleiten. */
+  mode?: "maintenance";
+  maintenance_url?: string;
 };
 
+/** Ein Update-Lauf: Wartungsseite, Schritte, Abschluss oder Rückrollung. */
+type Run = {
+  from: string;
+  to: string | null;
+  steps: string[];
+  start: (labels: string[]) => void;
+  step: (label: string, detail?: string, index?: number) => void;
+  failStep: (label: string, message: string) => void;
+  finish: (ok: boolean, error: string | null, rollback: boolean) => void;
+  progress: () => MaintenanceStatus;
+};
+
+function startRun(from: string, keepToken?: string): Run {
+  // Wartungsseite und Update teilen sich denselben Lauf, wenn die Seite schon offen ist.
+  const token = keepToken || crypto.randomUUID().replace(/-/g, "").slice(0, 24);
+  const started = new Date().toISOString();
+  const steps: string[] = [];
+  maintenance = {
+    state: "running",
+    version: from,
+    from,
+    to: null,
+    steps: [],
+    step_index: 0,
+    started_at: started,
+    elapsed_ms: 0,
+    finished_at: null,
+    token,
+    error: null,
+    rollback: false,
+    restart_required: false,
+  };
+  persistMaintenance();
+
+  const run: Run = {
+    from,
+    to: null,
+    steps,
+    start(labels) {
+      if (!maintenance) return;
+      maintenance.steps = labels.map((label) => ({ label, state: "pending" }));
+      maintenance.step_index = 0;
+      persistMaintenance();
+    },
+    step(label, detail, index) {
+      if (!maintenance) return;
+      const target = typeof index === "number"
+        ? index
+        : maintenance.steps.findIndex((s) => s.label === label && s.state !== "done");
+      if (target >= 0 && maintenance.steps[target]) {
+        // Alles davor gilt als erledigt – auch wenn eine Reihe von Schritten übersprungen wird.
+        for (let i = 0; i <= target; i += 1) {
+          const s = maintenance.steps[i];
+          if (!s) continue;
+          if (i < target && s.state === "pending") s.state = "done";
+        }
+        maintenance.steps[target] = { label, state: "done", detail };
+        maintenance.step_index = target;
+      }
+      persistMaintenance();
+    },
+    failStep(label, message) {
+      if (!maintenance) return;
+      const target = maintenance.steps.findIndex((s) => s.label === label && s.state !== "done");
+      const index = target >= 0 ? target : maintenance.steps.length - 1;
+      if (maintenance.steps[index]) maintenance.steps[index] = { label, state: "failed", detail: message };
+      maintenance.step_index = Math.max(0, index);
+      persistMaintenance();
+    },
+    finish(ok, error, rollback) {
+      if (!maintenance) return;
+      maintenance.state = ok ? "ready" : "failed";
+      maintenance.error = error;
+      maintenance.rollback = rollback;
+      maintenance.finished_at = new Date().toISOString();
+      maintenance.elapsed_ms = Date.now() - Date.parse(maintenance.started_at);
+      persistMaintenance();
+    },
+    progress() {
+      return { ...(maintenance as MaintenanceStatus), elapsed_ms: Date.now() - Date.parse(started) };
+    },
+  };
+  return run;
+}
+
+/** Oberfläche ruft das kurz vor dem Update: sofort die Wartungsseite zeigen. */
+export function beginMaintenance(fromVersion?: string): { url: string } {
+  const from = fromVersion || readLocalVersion();
+  startRun(from);
+  // Dieselbe URL für den echten Lauf (siehe applyUpdate): der Stand in der Datei
+  // bleibt gültig, nur die Schritte füllen sich.
+  return { url: maintenanceUrl() };
+}
+
+function maintenanceUrl(): string {
+  const token = maintenance?.token || "";
+  const name = encodeURIComponent((getSetting("panel_name") || "").slice(0, 40));
+  return `/maintenance?t=${encodeURIComponent(token)}${name ? `&name=${name}` : ""}`;
+}
+
+/** Länger als das gilt ein Lauf als hängend. */
+const RUN_TIMEOUT_MINUTES = 10;
+
+function runAgeMinutes(status: MaintenanceStatus): number {
+  return (Date.now() - Date.parse(status.started_at)) / 60_000;
+}
+
+function abandoned(): ApplyResult {
+  const steps = (getMaintenance()?.steps ?? []).map((s) => s.label);
+  clearMaintenance();
+  return {
+    ok: false,
+    message: "Ein früheres Update wurde unterbrochen. Der Lauf wurde zurückgesetzt – bitte das Update erneut starten.",
+    steps: [...steps, "Wartungsstatus zurückgesetzt"],
+    restart_required: false,
+    restart_in_seconds: null,
+    from: readLocalVersion(),
+    to: null,
+  };
+}
+
+function clearMaintenance() {
+  maintenance = null;
+  try {
+    if (existsSync(MAINTENANCE_FILE)) unlinkSync(MAINTENANCE_FILE);
+  } catch {
+    /* egal */
+  }
+}
+
+const STEP_LABELS = [
+  "Repo-Stand holen",
+  "Datenbank sichern",
+  "Versionsstand wechseln",
+  "Abhängigkeiten installieren",
+  "Assets neu bauen und prüfen",
+  "Panel neu starten",
+];
+
+/**
+ * Spielt ein Update ein: Branch-Stand (ohne Tag) oder eine konkrete Version (Tag,
+ * auch älter). Läuft im Hintergrund, damit die Wartungsseite den Fortschritt sieht.
+ * Schlägt ein Schritt fehl, wird auf den vorherigen Stand zurückgerollt – die neue
+ * Version wird nie gestartet, wenn die Assets nicht sauber bauen.
+ */
 export async function applyUpdate(targetTag?: string): Promise<ApplyResult> {
   const from = readLocalVersion();
   const requestedTag = (targetTag || "").trim();
-  const steps: string[] = [];
-  const result = (data: Omit<ApplyResult, "from" | "steps">): ApplyResult => ({ ...data, steps, from });
-
-  const fail = (message: string): ApplyResult =>
-    result({ ok: false, message, restart_required: false, restart_in_seconds: null, to: null });
-
-  const upToDate = (): ApplyResult =>
-    result({
-      ok: true,
-      message: "Das Panel ist bereits auf dem neuesten Stand.",
-      restart_required: false,
-      restart_in_seconds: null,
-      to: null,
-    });
 
   if (process.env.TEAMPANEL_DISABLE_UPDATE === "1") {
-    return fail("Selbst-Update ist per TEAMPANEL_DISABLE_UPDATE=1 deaktiviert.");
+    return {
+      ok: false, message: "Selbst-Update ist per TEAMPANEL_DISABLE_UPDATE=1 deaktiviert.",
+      steps: [], restart_required: false, restart_in_seconds: null, from, to: null,
+    };
   }
-  if (applying) return fail("Es läuft bereits ein Update. Bitte warten.");
+  if (applying) {
+    return {
+      ok: false, message: "Es läuft bereits ein Update. Bitte warten.",
+      steps: [], restart_required: false, restart_in_seconds: null, from, to: null,
+    };
+  }
+  const previous = getMaintenance() ?? maintenanceState().status;
+  if (previous) {
+    // Läuft gerade wirklich ein Update (Schritte begonnen)? Dann blockieren.
+    if (previous.state === "running" && previous.steps.length && runAgeMinutes(previous) < RUN_TIMEOUT_MINUTES) {
+      return {
+        ok: false, message: "Es läuft bereits ein Update. Bitte warten.",
+        steps: [], restart_required: false, restart_in_seconds: null, from, to: null,
+      };
+    }
+    // Eine nur geöffnete Wartungsseite nimmt das Update mit; alles andere ist alt.
+    if (!(previous.state === "running" && !previous.steps.length && previous.from === from)) clearMaintenance();
+  }
+  const inside = await run(["git", "rev-parse", "--is-inside-work-tree"]);
+  if (!inside.ok || inside.out !== "true") {
+    return {
+      ok: false,
+      message: "Dieser Ordner ist kein Git-Checkout. Lege den Server im Egg per Git-Repo an (Egg-Variable GIT_ADDRESS) oder lade die neue Version manuell hoch.",
+      steps: [], restart_required: false, restart_in_seconds: null, from, to: null,
+    };
+  }
 
+  // Nur getrackte Änderungen blockieren. Ungetrackte Dateien (Uploads, lokale
+  // Notizen) werden von git pull nicht überschrieben.
+  const dirty = await run(["git", "status", "--porcelain", "--untracked-files=no"]);
+  if (!dirty.ok) {
+    return {
+      ok: false, message: `git status fehlgeschlagen: ${dirty.err || dirty.out}`,
+      steps: [], restart_required: false, restart_in_seconds: null, from, to: null,
+    };
+  }
+  const changes = dirty.out.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (changes.length) {
+    return {
+      ok: false,
+      message: "Es gibt lokale Änderungen an versionierten Dateien. Bitte committen oder verwerfen – sonst würde das Update sie überschreiben.",
+      steps: changes.slice(0, 10), restart_required: false, restart_in_seconds: null, from, to: null,
+    };
+  }
+
+  const check = await run(["git", "fetch", "--all", "--tags", "--prune"], ROOT, 120_000);
+  if (!check.ok) {
+    return {
+      ok: false, message: `git fetch fehlgeschlagen: ${check.err || check.out}`,
+      steps: [], restart_required: false, restart_in_seconds: null, from, to: null,
+    };
+  }
+  return runInBackground(from, requestedTag);
+}
+
+/** Ab hier läuft der Lauf im Hintergrund; die Antwort startet nur die Wartungsseite. */
+function runInBackground(from: string, requestedTag: string): ApplyResult {
+  // Eine schon geöffnete Wartungsseite behält ihren Token – sie zeigt dann live
+  // den Fortschritt dieses Laufs.
+  const opened = getMaintenance();
+  const flow = startRun(from, opened && opened.state === "running" && !opened.steps.length && opened.from === from ? opened.token : undefined);
   applying = true;
+  void executeRun(flow, from, requestedTag)
+    .catch((error) => {
+      flow.finish(false, error instanceof Error ? error.message : "Unbekannter Fehler beim Update.", false);
+      stepsFromRun(flow).forEach((line) => console.error("[update]", line));
+    })
+    .finally(() => {
+      applying = false;
+    });
+
+  return {
+    ok: true,
+    message: "Update gestartet. Das Panel baut sich gerade neu auf.",
+    steps: [],
+    restart_required: true,
+    restart_in_seconds: null,
+    from,
+    to: null,
+    mode: "maintenance",
+    maintenance_url: maintenanceUrl(),
+  };
+
+}
+
+function stepsFromRun(flow: Run): string[] {
+  return flow.progress().steps.map((s) => `${s.state === "done" ? "✓" : s.state === "failed" ? "✗" : "·"} ${s.label}${s.detail ? " – " + s.detail : ""}`);
+}
+
+async function executeRun(flow: Run, from: string, requestedTag: string) {
+  flow.start(STEP_LABELS);
+  const exec = (args: string[], cwd = ROOT, timeoutMs = 30_000) => run(args, cwd, timeoutMs);
+  const supervised = isSupervised();
   try {
-    const inside = await run(["git", "rev-parse", "--is-inside-work-tree"]);
-    if (!inside.ok || inside.out !== "true") {
-      return fail(
-        "Dieser Ordner ist kein Git-Checkout. Lege den Server im Egg per Git-Repo an (Egg-Variable GIT_ADDRESS) oder lade die neue Version manuell hoch.",
-      );
-    }
-
-    // Nur getrackte Aenderungen blockieren. Ungetrackte Dateien (Uploads,
-    // lokale Notizen) werden von git pull nicht ueberschrieben.
-    const dirty = await run(["git", "status", "--porcelain", "--untracked-files=no"]);
-    if (!dirty.ok) return fail(`git status fehlgeschlagen: ${dirty.err || dirty.out}`);
-    const changes = dirty.out.split("\n").map((l) => l.trim()).filter(Boolean);
-    if (changes.length) {
-      steps.push(...changes.slice(0, 10));
-      return fail(
-        "Es gibt lokale Änderungen an versionierten Dateien. Bitte committen oder verwerfen – sonst würde das Update sie überschreiben.",
-      );
-    }
-
-    // Nach einem Downgrade hängt der Checkout an einem Tag. Für ein normales
-    // Update zuerst zurück auf den Branch, sonst gibt es keinen Upstream.
+    // ---------- 1. Repo-Stand ----------
     let branch = await currentBranch();
     let returnedFromTag = false;
     if (!branch) {
       const returnBranch = state.checkout_branch || await defaultBranch();
       const checkout = await run(["git", "checkout", returnBranch]);
-      if (!checkout.ok) {
-        return fail(`Rückkehr auf den Branch „${returnBranch}“ fehlgeschlagen: ${checkout.err || checkout.out}`);
-      }
-      steps.push(`git checkout ${returnBranch}`);
+      if (!checkout.ok) throw new UpdateFailure("Repo-Stand holen", `Rückkehr auf den Branch „${returnBranch}“ fehlgeschlagen: ${checkout.err || checkout.out}`);
       branch = returnBranch;
       returnedFromTag = true;
+      flow.step("Repo-Stand holen", `zurück auf ${returnBranch}`);
+    } else {
+      flow.step("Repo-Stand holen", branch);
     }
 
+    // Für einen Tag-Pull (Downgrade) genügt der Tag im Checkout – der Upstream
+    // wird nur für den Branch-Weg gebraucht.
     const upstream = await run(["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-    if (!upstream.ok || !upstream.out) {
-      return fail(
-        "Kein Upstream-Branch gesetzt. Setze ihn z. B. mit: git branch --set-upstream-to=origin/main",
-      );
+    const upstreamRef = upstream.ok && upstream.out ? upstream.out.trim() : null;
+    if (!requestedTag && !upstreamRef) {
+      throw new UpdateFailure("Repo-Stand holen", "Kein Upstream-Branch gesetzt. Setze ihn z. B. mit: git branch --set-upstream-to=origin/main");
     }
-    const upstreamRef = upstream.out.trim();
 
-    const { repo } = await resolveRepo();
-    if (!repo) steps.push("Kein GitHub-Repo erkannt – Update per git pull auf origin.");
-
-    const fetchRes = await run(["git", "fetch", "--all", "--tags", "--prune"]);
-    if (!fetchRes.ok) return fail(`git fetch fehlgeschlagen: ${fetchRes.err || fetchRes.out}`);
-    steps.push("git fetch --all --tags");
-
-    // Ein konkreter Tag (auch älter als die aktuelle Version) wird ausgecheckt.
+    // ---------- Ziel bestimmen: Tag oder Branch-Stand ----------
+    let tag: string | null = null;
+    let tagVersion: string | null = null;
     if (requestedTag) {
-      const tag = requestedTag.replace(/^refs\/tags\//, "");
-      if (!/^[A-Za-z0-9._-]{1,80}$/.test(tag)) return fail("Ungültiger Versions-Tag.");
+      tag = requestedTag.replace(/^refs\/tags\//, "");
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(tag)) throw new UpdateFailure("Repo-Stand holen", "Ungültiger Versions-Tag.");
       const tagRef = await run(["git", "rev-parse", "--verify", "--quiet", `refs/tags/${tag}^{commit}`]);
-      if (!tagRef.ok || !tagRef.out) return fail(`Den Tag „${tag}“ gibt es im Checkout nicht.`);
+      if (!tagRef.ok || !tagRef.out) throw new UpdateFailure("Repo-Stand holen", `Den Tag „${tag}“ gibt es im Checkout nicht.`);
       const tagPkg = await run(["git", "show", `${tag}:package.json`]);
-      const tagVersion = readVersionFromJson(tagPkg.out);
-      if (!tagVersion) return fail(`package.json auf ${tag} ist nicht lesbar.`);
+      tagVersion = readVersionFromJson(tagPkg.out);
+      if (!tagVersion) throw new UpdateFailure("Repo-Stand holen", `package.json auf ${tag} ist nicht lesbar.`);
       if (compareVersions(tagVersion, from) === 0) {
-        return result({
-          ok: true,
-          message: `Version v${tagVersion} ist bereits installiert.`,
-          restart_required: false,
-          restart_in_seconds: null,
-          to: tagVersion,
-        });
+        flow.step("Repo-Stand holen", "zeigt auf das gewählte Ziel", 0);
+        flow.step("Datenbank sichern", "Version ist bereits installiert", 1);
+        for (let i = 2; i < STEP_LABELS.length; i += 1) flow.step(STEP_LABELS[i], "nicht nötig", i);
+        flow.finish(true, null, false);
+        return;
       }
-
-      const returnBranch = branch || state.checkout_branch || await defaultBranch();
-      const before = await run(["git", "rev-parse", "HEAD"]);
-      if (!before.ok || !before.out) return fail("Aktueller Commit konnte nicht ermittelt werden.");
-
-      const backup = backupDatabase();
-      if (backup) steps.push(`Datenbank gesichert: ${backup}`);
-
-      const checkout = await run(["git", "checkout", "--detach", tag], ROOT, 120_000);
-      if (!checkout.ok) {
-        return fail(`Version ${tag} konnte nicht ausgecheckt werden: ${checkout.err || checkout.out}`);
-      }
-      steps.push(`Version ${tag} ausgecheckt`);
-
-      // Abhängigkeiten nur nachziehen, wenn sich package.json unterscheidet.
-      const pkgChanged = await run(["git", "diff", "--name-only", before.out, tag, "--", "package.json"]);
-      if (pkgChanged.ok && pkgChanged.out.trim()) {
-        const bunCheck = await run(["bun", "--version"]);
-        const install = bunCheck.ok
-          ? await run(["bun", "install"], ROOT, 180_000)
-          : await run(["npm", "install", "--omit=dev"], ROOT, 180_000);
-        if (!install.ok) {
-          const detail = (install.err || install.out || "").slice(0, 800);
-          steps.push(`Abhängigkeiten fehlgeschlagen: ${detail}`);
-          const rollback = branch
-            ? await run(["git", "checkout", branch], ROOT, 60_000)
-            : await run(["git", "checkout", "--detach", before.out], ROOT, 60_000);
-          steps.push(rollback.ok ? "Version zurückgerollt" : `Rollback fehlgeschlagen: ${rollback.err}`);
-          return fail(`Abhängigkeiten für ${tag} konnten nicht installiert werden – zurückgerollt. Details: ${detail}`);
-        }
-        steps.push("Abhängigkeiten installiert");
-
-        // Eine versionierte bun.lock darf den nächsten Wechsel nicht blockieren.
-        const lockTracked = await run(["git", "ls-files", "--error-unmatch", "bun.lock"]);
-        if (lockTracked.ok) {
-          const lockDirty = await run(["git", "status", "--porcelain", "--", "bun.lock"]);
-          if (lockDirty.ok && lockDirty.out.trim()) {
-            await run(["git", "checkout", "--", "bun.lock"]);
-            steps.push("bun.lock unverändert gelassen (versioniert)");
-          }
-        }
-      }
-
-      const to = readLocalVersion();
-      const supervised = isSupervised();
-      steps.push(supervised ? "Prozess wird neu gestartet" : "Prozess muss manuell neu gestartet werden");
-      state = {
-        ...state,
-        current: to,
-        target_version: to,
-        target_kind: "release",
-        target_ref: tag,
-        checkout_branch: returnBranch,
-        update_available: false,
-        checked_at: new Date().toISOString(),
-        error: null,
-      };
-      persist();
-
-      if (supervised) {
-        setTimeout(() => {
-          console.log("[update] Neustart nach Versionswechsel");
-          process.exit(0);
-        }, 1500);
-      }
-
-      return result({
-        ok: true,
-        message: supervised
-          ? `Version v${to} (${tag}) installiert. Das Panel startet in wenigen Sekunden neu.`
-          : `Version v${to} (${tag}) installiert. Bitte den Prozess neu starten (bun runtime.ts).`,
-        restart_required: true,
-        restart_in_seconds: supervised ? 2 : null,
-        to,
-      });
     }
 
-    const behind = await run(["git", "rev-list", "--count", `HEAD..${upstreamRef}`]);
-    if (behind.ok && behind.out.trim() === "0") {
-      const to = readLocalVersion();
-      if (returnedFromTag || to !== from) {
-        // Der Branch-Checkout selbst hat Dateien geändert (Rückweg von einem Tag).
-        const supervised = isSupervised();
-        steps.push(supervised ? "Prozess wird neu gestartet" : "Prozess muss manuell neu gestartet werden");
+    const returnBranch = branch || state.checkout_branch || await defaultBranch();
+    if (!tag) flow.step("Repo-Stand holen", `${upstreamRef} verglichen`);
+
+    // Bereits aktuell (nur bei Branch-Ziel mit unverändertem Stand).
+    if (!tag && upstreamRef) {
+      const behind = await run(["git", "rev-list", "--count", `HEAD..${upstreamRef}`]);
+      if (behind.ok && behind.out.trim() === "0" && !returnedFromTag) {
+        flow.step("Repo-Stand holen", "bereits aktuell", 0);
+        flow.step("Datenbank sichern", "nicht nötig", 1);
+        for (let i = 2; i < STEP_LABELS.length; i += 1) flow.step(STEP_LABELS[i], "nicht nötig", i);
         state = {
           ...state,
-          current: to,
-          target_version: to,
+          current: from,
+          target_version: from,
           target_kind: "branch",
           target_ref: upstreamRef,
           checkout_branch: null,
           update_available: false,
           checked_at: new Date().toISOString(),
-          error: null,
         };
         persist();
-        if (supervised) {
-          setTimeout(() => {
-            console.log("[update] Neustart nach Rückkehr auf den Branch");
-            process.exit(0);
-          }, 1500);
-        }
-        return result({
-          ok: true,
-          message: supervised
-            ? `Zurück auf ${branch} (v${to}) gewechselt. Das Panel startet in wenigen Sekunden neu.`
-            : `Zurück auf ${branch} (v${to}) gewechselt. Bitte den Prozess neu starten (bun runtime.ts).`,
-          restart_required: true,
-          restart_in_seconds: supervised ? 2 : null,
-          to,
-        });
+        flow.finish(true, null, false);
+        return;
       }
-      state = {
-        ...state,
-        current: from,
-        target_version: from,
-        target_kind: "branch",
-        target_ref: upstreamRef,
-        checkout_branch: null,
-        update_available: false,
-        checked_at: new Date().toISOString(),
-      };
-      persist();
-      return upToDate();
     }
 
+    // ---------- 2. Datenbank sichern ----------
     const backup = backupDatabase();
-    if (backup) steps.push(`Datenbank gesichert: ${backup}`);
+    flow.step("Datenbank sichern", backup ? backup.split(/[\\/]/).pop() || "gesichert" : "keine Datenbank vorhanden");
 
+    // ---------- 3. Versionsstand wechseln ----------
     const before = await run(["git", "rev-parse", "HEAD"]);
-    const pull = await run(["git", "pull", "--ff-only"], ROOT, 120_000);
-    if (!pull.ok) {
-      const detail = `${pull.err || ""} ${pull.out || ""}`.trim();
-      const hint = /untracked working tree file/i.test(detail)
-        ? "Eine ungetrackte Datei würde überschrieben. Bitte umbenennen oder löschen."
-        : "Meist liegen lokale Commits vor oder der Branch ist divergiert.";
-      return fail(`git pull --ff-only fehlgeschlagen. ${hint} Details: ${detail}`);
-    }
-    steps.push(pull.out || "git pull --ff-only");
-    const after = await run(["git", "rev-parse", "HEAD"]);
-    if (!(before.ok && after.ok && before.out !== after.out)) {
-      state = { ...state, current: from, target_version: from, update_available: false };
-      persist();
-      return upToDate();
-    }
+    if (!before.ok || !before.out) throw new UpdateFailure("Versionsstand wechseln", "Aktueller Commit konnte nicht ermittelt werden.");
+    const beforeSha = before.out.trim();
 
-    // Abhaengigkeiten nachziehen, wenn sich package.json geaendert hat.
-    const pkgChanged = await run(["git", "diff", "--name-only", `${before.out}`, `${after.out}`, "--", "package.json"]);
-    if (pkgChanged.ok && pkgChanged.out.trim()) {
+    if (tag) {
+      const checkout = await run(["git", "checkout", "--detach", tag], ROOT, 120_000);
+      if (!checkout.ok) throw new UpdateFailure("Versionsstand wechseln", `${tag} konnte nicht ausgecheckt werden: ${checkout.err || checkout.out}`);
+      flow.step("Versionsstand wechseln", `v${tagVersion} (${tag})`);
+    } else {
+      const pull = await run(["git", "pull", "--ff-only"], ROOT, 120_000);
+      if (!pull.ok) {
+        const detail = `${pull.err || ""} ${pull.out || ""}`.trim();
+        const hint = /untracked working tree file/i.test(detail)
+          ? "Eine ungetrackte Datei würde überschrieben. Bitte umbenennen oder löschen."
+          : "Meist liegen lokale Commits vor oder der Branch ist divergiert.";
+        throw new UpdateFailure("Versionsstand wechseln", `git pull --ff-only fehlgeschlagen. ${hint} Details: ${detail}`);
+      }
+      flow.step("Versionsstand wechseln", branch || "Branch");
+    }
+    const after = await run(["git", "rev-parse", "HEAD"]);
+    const to = readLocalVersion();
+    flow.to = to;
+
+    const different = after.ok && after.out.trim() !== beforeSha;
+    const rollbackToPrevious = async (why: string) => {
+      flow.failStep("Assets neu bauen und prüfen", why);
+      // Zurück auf den Stand vor dem Wechsel. Ein Tag-Checkout lässt sich nicht
+      // immer direkt als Datei-Stand zurücksetzen – deshalb reset (HEAD bleibt am Branch).
+      const rollback = await run(["git", "reset", "--hard", beforeSha], ROOT, 60_000);
+      flow.failStep("Versionsstand wechseln", rollback.ok ? "zurückgerollt" : `Rollback fehlgeschlagen: ${rollback.err}`);
+    };
+
+    // ---------- 4. Abhängigkeiten ----------
+    const pkgChanged = await run(["git", "diff", "--name-only", beforeSha, "HEAD", "--", "package.json"]);
+    if ((pkgChanged.ok && pkgChanged.out.trim()) || !different) {
       const bunCheck = await run(["bun", "--version"]);
       const install = bunCheck.ok
         ? await run(["bun", "install"], ROOT, 180_000)
-        : await run(["npm", "install", "--omit=dev"], ROOT, 180_000);
+        : await run(["npm", "install", "--omit-dev"], ROOT, 180_000);
       if (!install.ok) {
-        const detail = (install.err || install.out || "").slice(0, 800);
-        steps.push(`Abhängigkeiten fehlgeschlagen: ${detail}`);
-        // Zurueck auf den vorherigen Commit, damit das Panel startfaehig bleibt.
-        const rollback = await run(["git", "reset", "--hard", before.out], ROOT, 60_000);
-        steps.push(rollback.ok ? "Update zurückgerollt" : `Rollback fehlgeschlagen: ${rollback.err}`);
-        return fail(
-          `Abhängigkeiten konnten nicht installiert werden – das Update wurde zurückgerollt. Details: ${detail}`,
-        );
+        const detail = (install.err || install.out || "").slice(0, 600);
+        flow.failStep("Abhängigkeiten installieren", detail);
+        await rollbackToPrevious("Abhängigkeiten konnten nicht installiert werden.");
+        flow.finish(false, `Abhängigkeiten konnten nicht installiert werden – das Panel wurde zurückgerollt. Details: ${detail}`, true);
+        return;
       }
-      steps.push("Abhängigkeiten installiert");
+      flow.step("Abhängigkeiten installieren", bunCheck.ok ? "bun install" : "npm install");
 
-      // Eine versionierte bun.lock darf den naechsten Update-Lauf nicht blockieren.
+      // Eine versionierte bun.lock darf den nächsten Update-Lauf nicht blockieren.
       const lockTracked = await run(["git", "ls-files", "--error-unmatch", "bun.lock"]);
       if (lockTracked.ok) {
         const lockDirty = await run(["git", "status", "--porcelain", "--", "bun.lock"]);
-        if (lockDirty.ok && lockDirty.out.trim()) {
-          await run(["git", "checkout", "--", "bun.lock"]);
-          steps.push("bun.lock unverändert gelassen (versioniert)");
-        }
+        if (lockDirty.ok && lockDirty.out.trim()) await run(["git", "checkout", "--", "bun.lock"]);
       }
+    } else {
+      flow.step("Abhängigkeiten installieren", "package.json unverändert");
     }
 
-    const to = readLocalVersion();
-    const supervised = isSupervised();
-    steps.push(supervised ? "Prozess wird neu gestartet" : "Prozess muss manuell neu gestartet werden");
+    // ---------- 5. Assets neu bauen und prüfen ----------
+    const build = await buildAssets(ROOT);
+    if (!build.ok) {
+      await rollbackToPrevious(build.error || "Assets bauen fehlgeschlagen.");
+      // Der vorherige Stand wird wieder gebaut, damit auch er einen gültigen Build hat.
+      const rebuilt = await buildAssets(ROOT);
+      flow.finish(false, `${build.error || "Assets bauen fehlgeschlagen."} Das Panel wurde auf v${from} zurückgerollt${rebuilt.ok ? " (Assets neu gebaut)" : ""}.`, true);
+      return;
+    }
+    flow.step("Assets neu bauen und prüfen", build.summary[build.summary.length - 1] || "ok");
 
-    // Nach erfolgreichem Pull ist der Branch-Stand erreicht: Badge sofort aufloesen.
+    // ---------- 6. Neustart ----------
     state = {
       ...state,
       current: to,
       target_version: to,
-      target_ref: upstreamRef,
-      target_kind: "branch",
-      checkout_branch: null,
+      target_kind: tag ? "release" : "branch",
+      target_ref: tag || upstreamRef || null,
+      checkout_branch: tag ? returnBranch : null,
       update_available: false,
       checked_at: new Date().toISOString(),
+      error: null,
     };
     persist();
+    flow.step("Panel neu starten", supervised ? "Prozess startet neu" : "bitte manuell neu starten");
 
     if (supervised) {
-      setTimeout(() => {
-        console.log("[update] Neustart nach Update");
-        process.exit(0);
-      }, 1500);
+      const progress = flow.progress();
+      maintenance = { ...progress, state: "ready", finished_at: new Date().toISOString(), elapsed_ms: Date.now() - Date.parse(progress.started_at) };
+      persistMaintenance();
+      console.log(`[update] Update auf v${to} fertig (${(maintenance.elapsed_ms / 1000).toFixed(1)} s). Neustart.`);
+      reportInstanceNow();
+      setTimeout(() => process.exit(0), 1200);
+    } else {
+      flow.finish(true, null, false);
     }
-
-    return result({
-      ok: true,
-      message: supervised
-        ? `Update auf v${to} installiert. Das Panel startet in wenigen Sekunden neu.`
-        : `Update auf v${to} installiert. Bitte den Prozess neu starten (bun runtime.ts).`,
-      restart_required: true,
-      restart_in_seconds: supervised ? 2 : null,
-      to,
-    });
   } catch (error) {
-    return fail(error instanceof Error ? error.message : "Unbekannter Fehler beim Update.");
-  } finally {
-    applying = false;
+    if (error instanceof UpdateFailure) {
+      flow.failStep(error.step, error.message);
+      flow.finish(false, error.message, false);
+    } else {
+      flow.finish(false, error instanceof Error ? error.message : "Unbekannter Fehler beim Update.", false);
+    }
+    stepsFromRun(flow).forEach((line) => console.error("[update]", line));
+  }
+}
+
+/** Fehler in einem Schritt: Schritt + Klartext. */
+class UpdateFailure extends Error {
+  constructor(public step: string, message: string) {
+    super(message);
   }
 }

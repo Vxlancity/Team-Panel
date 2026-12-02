@@ -18,7 +18,9 @@ import {
   isValidDueDate,
   normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
 } from "./tasks.ts";
-import { applyUpdate, getUpdateState, isSupervised, refreshUpdateState, setUpdateChannel } from "./update.ts";
+import {
+  applyUpdate, beginMaintenance, getUpdateState, isSupervised, maintenanceForToken, refreshUpdateState, setUpdateChannel,
+} from "./update.ts";
 import { fetchInstallStats, installStats } from "./instances.ts";
 import { createQuestion, listQuestions, questionPostingState, QuestionError } from "./questions.ts";
 
@@ -259,6 +261,14 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     });
   }
 
+  // Wartungsseite: läuft ohne Login (der Prozess startet gerade neu), aber nur mit dem Token aus der Update-Antwort.
+  if (parts[0] === "update" && parts[1] === "status" && method === "GET") {
+    const token = new URL(req.url).searchParams.get("t") || "";
+    const status = maintenanceForToken(token);
+    if (!status) return json({ error: "Unbekannter Update-Lauf." }, 404);
+    return json(status, 200, { "cache-control": "no-store" });
+  }
+
   const me = requireLogin(req);
 
   // ---------- Discord-Verknüpfung lösen ----------
@@ -444,6 +454,13 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   if (parts[0] === "update" && parts.length === 1 && method === "GET") {
     const state = getUpdateState();
     return json({ ...state, can_apply: isOwner(me.id), supervised: isSupervised() });
+  }
+
+  // Die Oberfläche zeigt die Wartungsseite, bevor der Neuaufbau beginnt.
+  if (parts[0] === "update" && parts[1] === "maintenance" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen das Panel aktualisieren." }, 403);
+    const { url } = beginMaintenance();
+    return json({ url }, 200, { "cache-control": "no-store" });
   }
 
   if (parts[0] === "update" && parts[1] === "check" && method === "POST") {
