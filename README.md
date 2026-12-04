@@ -22,6 +22,9 @@ Für den Typecheck einmal `bun install` (nur Dev-Abhängigkeiten; zum Starten ni
 
 Panel: http://127.0.0.1:3000
 
+Für einen rein lokalen Testserver lässt sich die Bindung mit `BIND_HOST=127.0.0.1`
+einschränken (Standard: `0.0.0.0`, damit Container und Egg das Panel erreichen).
+
 Einstellungen stehen in `.env` (wird von Bun automatisch gelesen), Vorlage ist
 `.env.example`. Echte Umgebungsvariablen haben Vorrang.
 
@@ -31,6 +34,15 @@ Beim ersten Start ist noch niemand angelegt. Das Panel zeigt stattdessen die Ein
 Panel-Name, Anzeigename, Benutzername und Passwort. Dieses Konto wird **Owner** und hat alle
 Rechte. Es werden keine Demo-Konten mehr angelegt. Weitere lokale Zugänge legst du als Owner
 unter **Mitglieder → Mitglied anlegen** an; mit Discord entstehen Konten später automatisch.
+
+Rollen vergibst du direkt beim Anlegen oder später im Mitgliederprofil über **Bearbeiten**:
+**Owner** hat alle Rechte und verwaltet Mitglieder, Rollen und Gruppen, **Mitglied** sieht eigene
+ToDos und zugewiesene Aufgaben. Die Teamleitung einer Gruppe ist davon getrennt und verwaltet
+nur diese Gruppe. Mindestens ein aktives Owner-Konto bleibt immer bestehen.
+
+Bei bestehenden Installationen wird die bisherige Gruppe „Owner“ beim ersten Start in die
+Owner-Rolle übernommen und danach entfernt; Aufgaben, die nur an dieser Gruppe hingen, landen
+wieder in der Owner-Warteliste.
 
 Den Panel-Namen kannst du später unter **Einstellungen** ändern. Bei bestehenden
 Installationen mit Mitgliedern in `panel.db` erscheint die Einrichtung nicht – die Konten
@@ -126,11 +138,17 @@ nicht aussperren. Danach ist er standardmäßig deaktiviert, außer du setzt
 | `DISCORD_REDIRECT_URI` | exakt die eingetragene Redirect-URL |
 | `DISCORD_GUILD_ID` | nur Mitglieder dieses Discord-Servers dürfen ins Panel |
 | `DISCORD_OWNER_ID` | optional: diese Discord-User-ID bekommt Owner-Rechte |
+| `DISCORD_BOT_TOKEN` | optional: Bot-Token für Discord-DMs und Rollen-Sync |
 | `AUTH_ALLOW_PASSWORD` | optional: `1` behält den lokalen Login als Notfall-Zugang |
 
 Der Ablauf: Discord-Login → Rücksprung ins Panel → Prüfung der Server-Mitgliedschaft über
 den OAuth-Scope `guilds` → Konto anlegen bzw. verknüpfen → Session. Wer nicht auf dem
 freigegebenen Server ist, wird abgewiesen. Ein Bot muss dafür nicht im Server sein.
+
+Für DMs und den Rollen-Sync kommt optional `DISCORD_BOT_TOKEN` dazu. Den Bot im Developer
+Portal anlegen, unter **Bot → Privileged Gateway Intents** die **Server Members Intent**
+aktivieren und ihn mit `bot`-Scope auf den Server einladen. Ohne Token läuft alles andere
+normal weiter; Discord-Hinweise werden dann einfach nicht zugestellt.
 
 ### Discord-Anmeldung im Panel einrichten
 
@@ -161,6 +179,9 @@ direkt teilen:
 | Einstellungen (Owner) | `/einstellungen` |
 | Administration (Owner) | `/admin` |
 | Über TeamPanel | `/ueber` |
+
+Unbekannte Adressen liefern eine eigene, gestaltete **404-Seite** mit Link zurück ins Panel –
+kein weißer Bildschirm und kein falsches Weiterleiten auf die Übersicht.
 
 Die alten Links `/?view=fragen` funktionieren weiter. Wer eine geschützte Adresse ohne Login
 öffnet, landet nach der Anmeldung wieder dort. Die Seite **Über** (im Seitenmenü, oben in der
@@ -233,6 +254,13 @@ Die Server-Mitgliedschaft wird beim Login geprüft. Sessions laufen serverseitig
 Tagen ab. Owner können im Mitgliederprofil alle Sitzungen eines Mitglieds sofort beenden –
 zum Beispiel nach dem Entfernen aus dem Discord-Server.
 
+Ein Konto entfernst du im Mitgliederprofil über **Entfernen**. Es wird deaktiviert: keine
+Anmeldung mehr, Sitzungen enden sofort. Aufgaben, die nur an diesem Konto hängen, gehen zurück
+in die Owner-Warteliste; hängt eine Aufgabe an mehreren Zielen, bleibt sie beim restlichen Ziel.
+Gruppen und Verlauf bleiben erhalten. Unter **Entfernte Konten** lässt es sich jederzeit
+wiederherstellen; der Benutzername bleibt bis dahin belegt und lässt sich im entfernten Konto
+über **Bearbeiten** ändern.
+
 Cookies werden automatisch mit `Secure` gesetzt, wenn `DISCORD_REDIRECT_URI` mit `https://`
 beginnt. `PANEL_SECURE_COOKIES=1` erzwingt das auch bei anderer Konfiguration.
 
@@ -281,6 +309,11 @@ Das Panel prüft beim Start und danach alle sechs Stunden die neueste Version au
 Owner sehen unter **Admin** (früher „Update“) die installierte Version, das neueste Release samt Changelog
 und einen Update-Knopf. Ist ein Update verfügbar, erscheint zusätzlich ein Hinweis auf der
 Übersicht und ein Badge in der Seitenleiste.
+
+Ein Selbst-Update läuft absichtlich **30 bis 60 Sekunden**: Die Arbeit ist oft schneller fertig,
+aber die Wartungsseite zeigt jeden Schritt (Stand holen, sichern, bauen, prüfen, Neustart) in
+Ruhe, damit der Neustart nicht wie ein Absturz wirkt. Fehler brechen den Lauf sofort ab, und
+bei einem fehlgeschlagenen Build wird auf den vorherigen Stand zurückgerollt.
 
 **Woher die Version kommt**
 
@@ -384,6 +417,54 @@ das Abhaken eines Punktes nicht. Bestehende Datenbanken bekommen die neuen Spalt
 Tabellen beim Start automatisch; vorhandene Aufgaben bleiben inhaltlich unverändert, private
 ToDos werden als persönlich markiert.
 
+## Benachrichtigungen
+
+Zuweisungen, Statuswechsel, Kommentare und die nächste Ausgabe einer wiederkehrenden Aufgabe
+landen als Hinweis unter der **Glocke** oben rechts. Jede Person schaltet in **Einstellungen →
+Benachrichtigungen** getrennt, ob Hinweise im Panel und per Discord-DM ankommen. DMs gibt es nur
+mit verknüpftem Discord-Konto und gesetztem `DISCORD_BOT_TOKEN`.
+
+## Meine Aufgaben
+
+**Meine Woche** in der Seitenleiste sammelt alles, was dir gehört – als Person, über eine Gruppe
+oder als eigene ToDo – und sortiert es nach **Überfällig**, **Heute**, **Diese Woche** und
+**Später & ohne Datum**. Derselbe Aufbau steckt als erster Tab in **Aufgaben**; das Suchfeld dort
+durchsucht Titel, Beschreibung, Melder, Kategorie und Labels.
+
+Aufgaben haben teilbare Adressen: `/aufgaben?task=42` öffnet die Aufgabe direkt. Im Dialog lässt
+sich der Link kopieren; `Esc` und der Zurück-Knopf des Browsers schließen ihn wieder.
+
+**Globale Suche** mit `Strg/Cmd + K` (oder dem Knopf in der Kopfzeile) sucht gleichzeitig in
+Aufgaben, Kommentaren, Besprechungen und Personen. Die Treffer öffnen direkt die Aufgabe, den
+Kommentar, die Besprechung oder das Profil. Die Rechteprüfung läuft serverseitig: Was du nicht
+sehen darfst, taucht auch nicht als Treffer auf.
+
+## Mehrere Ziele, Wiederholung, Anhänge
+
+- **Mehrere Ziele**: Owner können eine Aufgabe an bis zu 10 Personen und Gruppen gleichzeitig
+  geben. Jedes Ziel sieht sie in „Meine Aufgaben“ und darf sie bearbeiten. Die erste Person bzw.
+  Gruppe bleibt als Primärziel gespeichert; wird das letzte Ziel entfernt, geht die Aufgabe
+  zurück in den Eingang.
+- **Wiederkehrend**: täglich, wöchentlich oder monatlich. Beim Abhaken legt das Panel automatisch
+  die nächste Ausgabe mit demselben Ziel und dem nächsten Fälligkeitsdatum an; der Verlauf
+  verweist auf die ursprüngliche Aufgabe.
+- **Anhänge**: Links (nur http/https) und Dateien bis 5 MB. Uploads liegen in `data/uploads/`,
+  der Download läuft über das Panel und prüft die Sichtbarkeit der Aufgabe.
+
+## Besprechungen: Agenda und Beschluss
+
+Jede Besprechung hat eine **Agenda** mit Uhrzeiten und Häkchen; aus einem Punkt lässt sich mit
+einem Klick eine Aufgabe machen, die im Eingang landet. Das Feld **Beschluss** hält das Ergebnis
+fest. Agenda und Beschluss ändern Owner und Ersteller der Besprechung.
+
+## Admin: Backups, Daten und Discord-Rollen
+
+Unter **Admin → Daten & Backups** lassen sich jederzeit Snapshots anlegen und herunterladen; vor
+jedem Selbst-Update wird automatisch gesichert, die letzten 10 bleiben erhalten. **Discord-Rollen
+→ Gruppen** verknüpft Rollen-IDs mit Panel-Gruppen: Beim Discord-Login (und über „Jetzt
+synchronisieren“) werden nur gemappte Gruppen angewendet. Dafür wird `DISCORD_BOT_TOKEN`
+benötigt; ohne Token bleibt das Panel voll nutzbar.
+
 ## Rechte & Ablauf
 
 - **Eigene ToDos**: jedes Mitglied, nur für sich sichtbar.
@@ -399,7 +480,38 @@ ToDos werden als persönlich markiert.
   Wartelisten-Meldung. Nach dem Abschluss einer Wartelisten-Meldung löschen nur noch Owner;
   Zielgruppen bearbeiten Aufgaben, löschen sie aber nicht.
 - Status, Kommentare und Planungsänderungen werden im Verlauf der Aufgabe protokolliert.
-- Owner = Leitung der Gruppe „Owner". Teamleitung einer anderen Gruppe gibt keine Owner-Rechte.
+- **Owner** ist eine Rolle am Konto, keine Gruppe. Owner können jedes Mitglied bearbeiten, die
+  Rolle ändern, Gruppen zuweisen und Konten entfernen; Teamleitung einer Gruppe gibt keine
+  Owner-Rechte. Das eigene Konto und das letzte aktive Owner-Konto lassen sich nicht entfernen
+  oder herabstufen.
+- **Einladen**: Owner erzeugen unter **Mitglieder** einen Einladungslink (7 Tage gültig,
+  einmal verwendbar). Die eingeladene Person setzt ihr Passwort selbst; das Konto entsteht erst
+  dabei. Ein **Reset-Link** (3 Tage) setzt ein neues Passwort und beendet alle alten Sitzungen.
+- **Verlauf**: Anlegen, Rollen- und Namensänderungen, Entfernen, Wiederherstellen sowie
+  Gruppen- und Leitungsänderungen stehen für Owner unter **Mitglieder → Letzte Änderungen**.
+
+## Sprachen
+
+Deutsch und Englisch sind eingebaut. Deutsch ist die Quellsprache im Code, Englisch liegt als
+Wörterbuch daneben; fehlt eine Übersetzung, bleibt der deutsche Satz stehen.
+
+- **Erkennung**: gespeicherte Wahl im Browser (`localStorage.tp_lang`), sonst die Browsersprache –
+  Deutsch bei `de`, alles andere Englisch. Nach dem Login gewinnt die im Konto gespeicherte Sprache.
+- **Umschalten**: oben in der Kopfzeile, auf der Login-/Einrichtungsseite und unter
+  Einstellungen → Sprache. Die Wahl wird pro Mitglied über `POST /api/me/language` gespeichert.
+- **Statische Seiten**: `public/404.html` und `public/maintenance.html` haben ein kleines eigenes
+  Wörterbuch, damit sie auch während eines Updates ohne Server funktionieren.
+
+Eine weitere Sprache braucht keinen Umbau der Ansichten:
+
+1. `public/i18n.js`: neuen Block neben `EN` anlegen, in `DICTS` eintragen und in `LANGUAGES`
+   mit Code und Locale ergänzen. Der Topbar-Knopf schaltet der Reihe nach durch alle Einträge.
+2. Die Texte aus `EN` übernehmen und übersetzen; Regeln für dynamische Sätze stehen in `RULES`.
+3. Für die beiden statischen Seiten die kleinen Wörterbücher dort ergänzen (nur nötig, wenn die
+   Sprache auch bei 404 und Wartung erscheinen soll).
+
+Der Server prüft nur das Format des Sprachcodes (z. B. `de`, `en`, `fr`), keine feste Liste –
+weitere Sprachen brauchen deshalb keine Änderung an `server/api.ts`.
 
 ## Design
 
@@ -413,20 +525,25 @@ lädt keine Fonts von externen CDNs.
 ```
 server/db.ts        SQLite-Schema
 server/api.ts       HTTP-Endpunkte
-server/tasks.ts     Aufgabenlogik, Sichtbarkeit, Zuweisung, Planung, Checklisten, Blocker
+server/tasks.ts     Aufgabenlogik, Sichtbarkeit, Ziele, Planung, Checklisten, Blocker, Wiederholung
+server/notify.ts    Panel-Hinweise, Discord-DM-Warteschlange, Zielgruppen
+server/attachments.ts  Links und Datei-Uploads zu Aufgaben
+server/meetings.ts  Besprechungs-Agenda, Beschlüsse, Punkt → Aufgabe
 server/settings.ts  Panel-Name und Ersteinrichtung
 server/discord.ts   Discord-OAuth, Guild-Prüfung, Konto-Verknüpfung
+server/discord-bot.ts  DMs und Rollen-Sync über den optionalen Bot-Token
+server/backup.ts    Konsistente Datenbank-Backups, Rotation, Download-Pfad
 server/update.ts    GitHub-Update-Check, Selbst-Update und Wartungsstatus
 server/build.ts     Assets-Neubau und Prüfung beim Update
-server/index.ts     Bun-Server, statische Dateien
+server/index.ts     Bun-Server, statische Dateien, 404-Seite
 public/             Frontend (Vanilla JS, kein Build-Schritt)
 public/maintenance.html  Wartungsseite während des Updates
+public/404.html     eigene Seite für unbekannte Adressen
+public/invite.html  Einladung und Passwort-Reset (ohne Login)
+public/invite.js    Formular für Einladungs- und Reset-Links
 runtime.ts          Einstieg für `bun runtime.ts`
 ```
 
 ## Noch nicht drin
 
-- Discord-Bot für DMs bei neuen ToDos – seit v0.6.0 unter **Admin → Discord-Bot** angekündigt,
-  aber noch nicht aktiv
-- Rollen-Sync aus Discord (Discord-Rollen → Panel-Gruppen)
 - FeatherPanel-Anbindung (Server-Daten über API-Key)

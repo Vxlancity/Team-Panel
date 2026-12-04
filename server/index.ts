@@ -1,11 +1,72 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { handleApi } from "./api.ts";
+import { invitePageHtml } from "./invite-page.ts";
+import { maintenancePageHtml } from "./maintenance-page.ts";
+import { notFoundPageHtml } from "./not-found-page.ts";
 import { setupNeeded } from "./settings.ts";
 import { LOCAL_VERSION, maintenanceState, startAutoCheck } from "./update.ts";
 import { registerInstance } from "./instances.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
+
+/** Alle Adressen, die die SPA selbst kennt (siehe VIEW_ROUTES in public/app.js). */
+const APP_ROUTES = new Set([
+  "/",
+  "/meine-woche",
+  "/board",
+  "/aufgaben",
+  "/teamprofile",
+  "/besprechungen",
+  "/fragen",
+  "/mitglieder",
+  "/einstellungen",
+  "/admin",
+  "/ueber",
+  "/index.html",
+]);
+
+function isAppRoute(pathname: string): boolean {
+  const clean = pathname.replace(/\/+$/, "").toLowerCase() || "/";
+  return APP_ROUTES.has(clean);
+}
+
+/**
+ * Liefert eine Seite aus public/ und ersetzt sie durch die eingebaute Fassung,
+ * wenn die Datei fehlt oder nicht lesbar ist (nach einem Update im Container
+ * passiert genau das). Ohne das scheitert die ganze Anfrage mit ENOENT.
+ */
+function publicPage(name: string, builtin: () => string, status = 200): Response {
+  const file = join(PUBLIC_DIR, name);
+  try {
+    const html = readFileSync(file, "utf8");
+    return new Response(html, {
+      status,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    });
+  } catch (err) {
+    console.error(`[static] ${name} nicht lesbar, eingebaute Seite wird ausgeliefert:`, err);
+    return new Response(builtin(), {
+      status,
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+}
+
+/** Schöne 404-Seite statt einer weißen SPA-Seite für jeden Tippfehler. */
+function notFoundPage(): Response {
+  return publicPage("404.html", notFoundPageHtml, 404);
+}
+
+/** Einladung und Passwort-Reset: eigene, login-freie Seite mit Token in der URL. */
+function invitePage(): Response {
+  return publicPage("invite.html", invitePageHtml);
+}
+
+/** Wartungsseite; fehlt public/maintenance.html, kommt die eingebaute. */
+function maintenancePage(): Response {
+  return publicPage("maintenance.html", maintenancePageHtml);
+}
 
 async function serveStatic(pathname: string): Promise<Response> {
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
@@ -19,6 +80,11 @@ async function serveStatic(pathname: string): Promise<Response> {
       headers: { "cache-control": rel.startsWith("img/") ? "public, max-age=86400" : "no-cache" },
     });
   }
+  // Fehlende Assets (Bilder, Fonts, .js) bekommen kein HTML, sondern ein schlichtes 404.
+  if (pathname.includes(".") && !pathname.endsWith(".html")) {
+    return new Response("Not Found", { status: 404, headers: { "cache-control": "no-store" } });
+  }
+  if (!isAppRoute(pathname)) return notFoundPage();
   // SPA-Fallback: jede Unter-URL (z. B. /fragen, /ueber) liefert das Panel aus.
   return new Response(Bun.file(join(PUBLIC_DIR, "index.html")), {
     headers: { "cache-control": "no-cache" },
@@ -26,10 +92,13 @@ async function serveStatic(pathname: string): Promise<Response> {
 }
 
 const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
+// Im Egg/Container weiter auf allen Schnittstellen lauschen; lokal lässt sich
+// mit BIND_HOST=127.0.0.1 bewusst nur der eigene Rechner freigeben.
+const hostname = process.env.BIND_HOST || "0.0.0.0";
 
 const server = Bun.serve({
   port,
-  hostname: "0.0.0.0",
+  hostname,
   async fetch(req) {
     const url = new URL(req.url);
     const path = url.pathname;
@@ -45,9 +114,11 @@ const server = Bun.serve({
         });
       }
       if (path === "/maintenance") {
-        return new Response(Bun.file(join(PUBLIC_DIR, "maintenance.html")), {
-          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-        });
+        return maintenancePage();
+      }
+      // Einladung und Passwort-Reset: eigene, login-freie Seite mit Token in der URL.
+      if (path === "/invite" || path === "/invite/" || path === "/einladung" || path === "/einladung/") {
+        return invitePage();
       }
       return await serveStatic(path);
     } catch (err) {

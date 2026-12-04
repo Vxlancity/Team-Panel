@@ -7,7 +7,12 @@
     <meta name="color-scheme" content="dark" />
     <meta name="robots" content="noindex" />
     <title>TeamPanel · Wartung</title>
-    <style>
+    <!--
+      Die Teile zwischen den tp:-Markern werden von server/index.ts auch ohne
+      diese Datei ausgeliefert (siehe server/maintenance-page.ts). Werte in
+      diesen Teilen dürfen deshalb keine „-->“-Folge enthalten.
+    -->
+    <style id="tp-style"><!-- tp:style:start -->
       :root {
         --bg: #0a0c0f;
         --card: #0e1116;
@@ -37,6 +42,7 @@
       .eyebrow { color: var(--accent); font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
       h1 { margin: 8px 0 6px; font-size: 26px; letter-spacing: -.02em; }
       p { margin: 0; color: var(--soft); }
+      .status { margin-top: 14px; font-weight: 600; }
       .card {
         margin-top: 18px;
         padding: 18px;
@@ -77,19 +83,50 @@
       .hint { margin-top: 16px; font-size: 12px; color: var(--muted); }
       .elapsed { font-variant-numeric: tabular-nums; }
       @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, .35); } 50% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0); } }
+      .lang-switch {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        display: flex;
+        gap: 4px;
+        padding: 3px;
+        border: 1px solid var(--border);
+        border-radius: 999px;
+        background: rgba(14, 17, 22, .88);
+      }
+      .lang-switch button {
+        padding: 3px 9px;
+        border: 0;
+        border-radius: 999px;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: .04em;
+        cursor: pointer;
+      }
+      .lang-switch button.is-active { background: rgba(255, 255, 255, .07); color: var(--text); }
+      .lang-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
       @media (prefers-reduced-motion: reduce) { .bar > i { transition: none; } .steps li.active .mark { animation: none; } }
-    </style>
+    <!-- tp:style:end --></style>
   </head>
   <body>
     <main>
+      <div class="lang-switch" role="group" aria-label="Sprache / Language">
+        <button type="button" data-lang="de">DE</button>
+        <button type="button" data-lang="en">EN</button>
+      </div>
       <div class="eyebrow" id="panel-name">TeamPanel</div>
       <h1 id="title">Panel wird aktualisiert</h1>
       <p id="lead">Das Panel baut sich gerade neu auf. Die Seite aktualisiert sich von selbst, sobald alles bereit ist.</p>
+      <!-- Ohne JavaScript (oder ohne das Skript unten) bleibt wenigstens Zustand und Fortschritt lesbar. -->
+      <p class="status"><span id="phase">Vorbereitung</span> · <span id="percent">0&nbsp;%</span> · <span class="elapsed" id="elapsed">0:00</span></p>
 
       <section class="card" aria-live="polite">
         <div class="row">
-          <strong id="phase">Vorbereitung</strong>
-          <span class="count"><span id="percent">0&nbsp;%</span> · <span class="elapsed" id="elapsed">0:00</span></span>
+          <strong id="phase-row">Vorbereitung</strong>
+          <span class="count"><span id="percent-row">0&nbsp;%</span> · <span class="elapsed" id="elapsed-row">0:00</span></span>
         </div>
         <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar"><i></i></div>
         <ul class="steps" id="steps"></ul>
@@ -97,11 +134,58 @@
       </section>
     </main>
 
-    <script>
+    <script><!-- tp:script:start -->
       // Statische Wartungsseite: läuft auch dann, wenn die Anwendung gerade ersetzt wird.
+      // Zweisprachig ohne externe Datei, damit sie auch während des Neustarts funktioniert.
+      var EN = {
+        "TeamPanel · Wartung": "TeamPanel · Maintenance",
+        "Panel wird aktualisiert": "Updating the panel",
+        "Das Panel baut sich gerade neu auf. Die Seite aktualisiert sich von selbst, sobald alles bereit ist.":
+          "The panel is rebuilding itself. The page refreshes automatically once everything is ready.",
+        "Datenbank wird gesichert, Code und Abhängigkeiten werden geholt, die Assets neu gebaut und ein Selbsttest gefahren. Das dauert meistens 30 bis 60 Sekunden.":
+          "The database is backed up, code and dependencies are fetched, assets are rebuilt and a self-test runs. This usually takes 30 to 60 seconds.",
+        "Vorbereitung": "Preparing",
+        "Fertig": "Done",
+        "Abgebrochen": "Stopped",
+        "Update fehlgeschlagen": "Update failed",
+        "Update fertig": "Update complete",
+        "Das Update konnte nicht abgeschlossen werden.": "The update could not be completed.",
+        "Das Panel wurde auf die vorherige Version zurückgerollt und startet gerade neu. Diese Seite leitet dich in wenigen Sekunden weiter.":
+          "The panel was rolled back to the previous version and is restarting. This page redirects you in a few seconds.",
+        "Die Datenbank ist gesichert. Starte den Server neu – er läuft mit der vorherigen Version weiter.":
+          "The database is backed up. Restart the server – it keeps running the previous version.",
+        "Das Panel läuft wieder": "The panel is running again",
+        ". Du wirst weitergeleitet.": ". You are being redirected.",
+        "Noch kein Update gestartet.": "No update started yet.",
+        "Für diesen Link läuft gerade kein Update.": "No update is running for this link.",
+        "Update starten": "Start update",
+        "Gestartet…": "Started…",
+        "Der Start ist fehlgeschlagen.": "Starting failed.",
+        "Server nicht erreichbar – bitte erneut versuchen.": "Server unreachable – please try again.",
+        "Repo-Stand holen": "Fetch repository state",
+        "Datenbank sichern": "Back up database",
+        "Versionsstand wechseln": "Switch version",
+        "Abhängigkeiten installieren": "Install dependencies",
+        "Assets neu bauen und prüfen": "Rebuild and check assets",
+        "Panel neu starten": "Restart panel",
+        "nicht nötig": "not needed",
+        "Version ist bereits installiert": "version already installed",
+        "gesichert": "backed up",
+        "keine Datenbank vorhanden": "no database present",
+        "Wartungsstatus zurückgesetzt": "maintenance state reset",
+      };
+      var lang = "de";
+      try {
+        var savedLang = localStorage.getItem("tp_lang");
+        lang = savedLang === "en" || savedLang === "de" ? savedLang : (String(navigator.language || "").toLowerCase().indexOf("de") === 0 ? "de" : "en");
+      } catch (error) { lang = "de"; }
+      function tr(text) { return lang === "en" && EN[text] ? EN[text] : text; }
+
       var q = new URLSearchParams(location.search);
       var token = q.get("t") || "";
-      if (q.get("name")) document.getElementById("panel-name").textContent = q.get("name");
+      // Panelschluss-Zeichen entfernen: so sieht die eingebettete Fassung aus.
+      var panelName = String(q.get("name") || "").replace(/[<>]/g, "").trim();
+      if (panelName) document.getElementById("panel-name").textContent = panelName;
       // Der Button auf der Update-Seite startet den Lauf schon; die Seite bietet nur
       // dann einen eigenen Start an, wenn sie direkt (ohne laufenden Lauf) geöffnet wird.
       if (q.get("start")) {
@@ -117,6 +201,31 @@
         return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
       }
 
+      function setText(id, text) {
+        var node = document.getElementById(id);
+        if (node) node.textContent = text;
+      }
+
+      function setPercent(percent) {
+        setText("percent", percent + "%");
+        setText("percent-row", percent + "%");
+        var bar = document.getElementById("bar");
+        if (!bar) return;
+        bar.setAttribute("aria-valuenow", String(percent));
+        if (bar.firstElementChild) bar.firstElementChild.style.width = percent + "%";
+      }
+
+      function setPhase(text) {
+        setText("phase", text);
+        setText("phase-row", text);
+      }
+
+      function setElapsed(ms) {
+        var label = elapsedLabel(ms);
+        setText("elapsed", label);
+        setText("elapsed-row", label);
+      }
+
       function render(status) {
         if (last && last.step_index != null && status.step_index != null && last.step_index > status.step_index) {
           // Die neue Anwendung lebt schon, meldet aber noch keine erfolgten Schritte.
@@ -129,37 +238,36 @@
         var running = steps.findIndex(function (s) { return s.state === "running"; });
         var percent = Math.round(((running === -1 ? doneCount : running + 0.5) / total) * 100);
         if (status.state === "ready" || status.state === "failed") percent = 100;
-        document.getElementById("percent").innerHTML = percent + "&nbsp;%";
-        document.getElementById("bar").setAttribute("aria-valuenow", String(percent));
-        document.getElementById("bar").firstElementChild.style.width = percent + "%";
-        document.getElementById("phase").textContent =
+        setPercent(percent);
+        setPhase(tr(
           status.state === "ready" ? "Fertig" :
           status.state === "failed" ? "Abgebrochen" :
-          (steps[running] && steps[running].label) || "Vorbereitung";
-        document.getElementById("elapsed").textContent = elapsedLabel(typeof status.elapsed_ms === "number" ? status.elapsed_ms : Date.now() - started);
+          (steps[running] && steps[running].label) || "Vorbereitung"));
+        setElapsed(typeof status.elapsed_ms === "number" ? status.elapsed_ms : Date.now() - started);
 
         var list = document.getElementById("steps");
-        list.replaceChildren();
-        steps.forEach(function (s) {
-          var li = document.createElement("li");
-          li.className = s.state === "done" ? "done" : s.state === "running" ? "active" : s.state === "failed" ? "failed" : "";
-          var mark = document.createElement("span");
-          mark.className = "mark";
-          mark.textContent = s.state === "done" ? "✓" : s.state === "failed" ? "!" : s.state === "running" ? "•" : "";
-          var text = document.createElement("span");
-          text.textContent = s.label + (s.detail ? " – " + s.detail : "");
-          li.append(mark, text);
-          list.append(li);
-        });
+        if (list) {
+          list.replaceChildren();
+          steps.forEach(function (s) {
+            var li = document.createElement("li");
+            li.className = s.state === "done" ? "done" : s.state === "running" ? "active" : s.state === "failed" ? "failed" : "";
+            var mark = document.createElement("span");
+            mark.className = "mark";
+            mark.textContent = s.state === "done" ? "✓" : s.state === "failed" ? "!" : s.state === "running" ? "•" : "";
+            var text = document.createElement("span");
+            text.textContent = tr(s.label) + (s.detail ? " – " + tr(s.detail) : "");
+            li.append(mark, text);
+            list.append(li);
+          });
+        }
 
         if (status.state === "failed") {
           finished = true;
-          document.getElementById("title").textContent = "Update fehlgeschlagen";
-          document.getElementById("lead").textContent = status.error || "Das Update konnte nicht abgeschlossen werden.";
-          var hint = document.getElementById("hint");
-          hint.textContent = status.rollback === true
-            ? "Das Panel wurde auf die vorherige Version zurückgerollt und startet gerade neu. Diese Seite leitet dich in wenigen Sekunden weiter."
-            : "Die Datenbank ist gesichert. Starte den Server neu – er läuft mit der vorherigen Version weiter.";
+          setText("title", tr("Update fehlgeschlagen"));
+          setText("lead", tr(status.error || "Das Update konnte nicht abgeschlossen werden."));
+          setText("hint", status.rollback === true
+            ? tr("Das Panel wurde auf die vorherige Version zurückgerollt und startet gerade neu. Diese Seite leitet dich in wenigen Sekunden weiter.")
+            : tr("Die Datenbank ist gesichert. Starte den Server neu – er läuft mit der vorherigen Version weiter."));
           setTimeout(poll, 4000);
           return;
         }
@@ -173,8 +281,10 @@
 
         if (status.state === "ready") {
           finished = true;
-          document.getElementById("title").textContent = "Update fertig";
-          document.getElementById("lead").textContent = "Das Panel läuft wieder" + (status.version ? " – Version v" + status.version : "") + ". Du wirst weitergeleitet.";
+          setText("title", tr("Update fertig"));
+          setText("lead", tr("Das Panel läuft wieder") +
+            (status.version ? (lang === "en" ? " – version v" : " – Version v") + status.version : "") +
+            tr(". Du wirst weitergeleitet."));
           setTimeout(function () { location.replace("/"); }, 900);
         }
       }
@@ -182,34 +292,37 @@
       function showStart(message) {
         var old = document.getElementById("start-block");
         if (old) { if (message) old.querySelector(".hint").textContent = message; return; }
+        var card = document.querySelector(".card");
+        if (!card) return;
         var box = document.createElement("div");
         box.id = "start-block";
+        box.setAttribute("data-message", message || "");
         var hint = document.createElement("p");
         hint.className = "hint";
-        hint.textContent = message || "Noch kein Update gestartet.";
+        hint.textContent = tr(message || "Noch kein Update gestartet.");
         var btn = document.createElement("button");
         btn.type = "button";
-        btn.textContent = "Update starten";
+        btn.textContent = tr("Update starten");
         btn.style.marginTop = "12px";
         btn.onclick = function () {
           btn.disabled = true;
-          btn.textContent = "Gestartet…";
+          btn.textContent = tr("Gestartet…");
           fetch("/api/update/install", { method: "POST", headers: { "content-type": "application/json" }, body: "{}", cache: "no-store" })
             .then(function (res) { return res.json(); })
             .then(function (data) {
               if (data && data.maintenance_url) { location.replace(data.maintenance_url); return; }
-              hint.textContent = (data && (data.message || data.error)) || "Der Start ist fehlgeschlagen.";
+              hint.textContent = (data && (data.message || data.error)) || tr("Der Start ist fehlgeschlagen.");
               btn.disabled = false;
-              btn.textContent = "Update starten";
+              btn.textContent = tr("Update starten");
             })
             .catch(function () {
-              hint.textContent = "Server nicht erreichbar – bitte erneut versuchen.";
+              hint.textContent = tr("Server nicht erreichbar – bitte erneut versuchen.");
               btn.disabled = false;
-              btn.textContent = "Update starten";
+              btn.textContent = tr("Update starten");
             });
         };
         box.append(hint, btn);
-        document.querySelector(".card").append(box);
+        card.append(box);
       }
 
       function poll() {
@@ -229,10 +342,41 @@
           })
           .catch(function () {
             // Anwendung ist gerade weg (Neustart) – weiter warten.
+            setPhase(tr("Vorbereitung"));
+            setElapsed(Date.now() - started);
             if (!finished) setTimeout(poll, 800);
           });
       }
+      function applyLang() {
+        document.documentElement.lang = lang;
+        document.title = tr("TeamPanel · Wartung");
+        setText("title", tr("Panel wird aktualisiert"));
+        setText("lead", tr("Das Panel baut sich gerade neu auf. Die Seite aktualisiert sich von selbst, sobald alles bereit ist."));
+        setText("hint", tr("Datenbank wird gesichert, Code und Abhängigkeiten werden geholt, die Assets neu gebaut und ein Selbsttest gefahren. Das dauert meistens 30 bis 60 Sekunden."));
+        setText("phase", tr("Vorbereitung"));
+        setText("phase-row", tr("Vorbereitung"));
+        document.querySelectorAll("[data-lang]").forEach(function (button) {
+          button.classList.toggle("is-active", button.getAttribute("data-lang") === lang);
+        });
+        if (last) render(last);
+        var block = document.getElementById("start-block");
+        if (block) {
+          var message = block.getAttribute("data-message") || "";
+          block.remove();
+          showStart(message || null);
+        }
+      }
+      document.querySelectorAll("[data-lang]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          lang = button.getAttribute("data-lang") === "en" ? "en" : "de";
+          try { localStorage.setItem("tp_lang", lang); } catch (error) { /* optional */ }
+          applyLang();
+        });
+      });
+      applyLang();
       poll();
-    </script>
+      // Die verstrichene Zeit läuft auch weiter, wenn gerade niemand antwortet.
+      setInterval(function () { if (!finished && !last) setElapsed(Date.now() - started); }, 1000);
+    <!-- tp:script:end --></script>
   </body>
 </html>

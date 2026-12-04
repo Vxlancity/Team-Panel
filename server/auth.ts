@@ -53,9 +53,9 @@ export function currentMember(req: Request): Member | null {
   const token = parseCookies(req.headers.get("cookie"))[SESSION_COOKIE];
   if (!token) return null;
   const row = db.query<Member, [string]>(`
-    SELECT m.id, m.username, m.display_name, m.joined_at, m.discord_id
+    SELECT m.id, m.username, m.display_name, m.joined_at, m.discord_id, m.language
     FROM sessions s JOIN members m ON m.id = s.member_id
-    WHERE s.token = ? AND s.created_at > datetime('now', '-30 days')`).get(token);
+    WHERE s.token = ? AND m.active = 1 AND s.created_at > datetime('now', '-30 days')`).get(token);
   return row ?? null;
 }
 

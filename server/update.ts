@@ -1,6 +1,7 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { db } from "./db.ts";
+import { backupDatabase } from "./backup.ts";
 import { getSetting, setSetting } from "./settings.ts";
 import { buildAssets } from "./build.ts";
 import { reportInstanceNow } from "./instances.ts";
@@ -10,7 +11,6 @@ const DATA_DIR = process.env.DATA_DIR || "./data";
 const CACHE_FILE = join(DATA_DIR, "update-cache.json");
 const MAINTENANCE_FILE = join(DATA_DIR, "maintenance.json");
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 Stunden
-const KEEP_BACKUPS = 10;
 
 export type ReleaseInfo = {
   version: string;
@@ -707,50 +707,6 @@ export function isSupervised(): boolean {
   );
 }
 
-/** Konsistenter Snapshot inklusive aller WAL-Daten (VACUUM INTO statt Dateikopie). */
-function backupDatabase(): string | null {
-  const source = join(DATA_DIR, "panel.db");
-  if (!existsSync(source)) return null;
-
-  const dir = join(DATA_DIR, "backups");
-  mkdirSync(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const target = join(dir, `panel-${stamp}.db`);
-
-  try {
-    db.exec(`VACUUM INTO '${target.replace(/'/g, "''")}'`);
-  } catch {
-    // Notloesung: erst WAL wegschreiben, dann kopieren. Sonst fehlen
-    // die zuletzt geschriebenen Zeilen im Backup.
-    try {
-      db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    } catch {
-      /* Checkpoint ist best effort */
-    }
-    try {
-      copyFileSync(source, target);
-    } catch {
-      return null;
-    }
-  }
-
-  rotateBackups(dir);
-  return target;
-}
-
-function rotateBackups(dir: string) {
-  try {
-    const files = readdirSync(dir)
-      .filter((name) => /^panel-.*\.db$/.test(name))
-      .sort()
-      .reverse();
-    for (const old of files.slice(KEEP_BACKUPS)) {
-      unlinkSync(join(dir, old));
-    }
-  } catch {
-    /* Rotation ist optional */
-  }
-}
 
 export type ApplyResult = {
   ok: boolean;
@@ -905,6 +861,14 @@ const STEP_LABELS = [
 ];
 
 /**
+ * Absichtlich: Ein Update dauert 30–60 Sekunden. Die Arbeit selbst ist oft in
+ * wenigen Sekunden fertig – die Wartungsseite zeigt dafür jeden Schritt in Ruhe,
+ * und niemand hält den Neustart für einen Absturz.
+ */
+const UPDATE_TARGET_MS = 45_000;
+const UPDATE_MAX_MS = 55_000;
+
+/**
  * Spielt ein Update ein: Branch-Stand (ohne Tag) oder eine konkrete Version (Tag,
  * auch älter). Läuft im Hintergrund, damit die Wartungsseite den Fortschritt sieht.
  * Schlägt ein Schritt fehl, wird auf den vorherigen Stand zurückgerollt – die neue
@@ -1014,6 +978,15 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
   flow.start(STEP_LABELS);
   const exec = (args: string[], cwd = ROOT, timeoutMs = 30_000) => run(args, cwd, timeoutMs);
   const supervised = isSupervised();
+  const startedRun = Date.now();
+  const pace = async (stepIndex: number) => {
+    const per = UPDATE_TARGET_MS / STEP_LABELS.length;
+    const target = Math.min((stepIndex + 1) * per, UPDATE_TARGET_MS);
+    const elapsed = Date.now() - startedRun;
+    if (elapsed >= target) return;
+    const wait = Math.min(target - elapsed, UPDATE_MAX_MS - elapsed);
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  };
   try {
     // ---------- 1. Repo-Stand ----------
     let branch = await currentBranch();
@@ -1060,7 +1033,8 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
     const returnBranch = branch || state.checkout_branch || await defaultBranch();
     if (!tag) flow.step("Repo-Stand holen", `${upstreamRef} verglichen`);
 
-    // Bereits aktuell (nur bei Branch-Ziel mit unverändertem Stand).
+    // Bereits aktuell (nur bei Branch-Ziel mit unverändertem Stand): nichts zu tun,
+    // also auch keine künstliche Wartezeit.
     if (!tag && upstreamRef) {
       const behind = await run(["git", "rev-list", "--count", `HEAD..${upstreamRef}`]);
       if (behind.ok && behind.out.trim() === "0" && !returnedFromTag) {
@@ -1082,10 +1056,12 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
         return;
       }
     }
+    await pace(0);
 
     // ---------- 2. Datenbank sichern ----------
     const backup = backupDatabase();
     flow.step("Datenbank sichern", backup ? backup.split(/[\\/]/).pop() || "gesichert" : "keine Datenbank vorhanden");
+    await pace(1);
 
     // ---------- 3. Versionsstand wechseln ----------
     const before = await run(["git", "rev-parse", "HEAD"]);
@@ -1110,6 +1086,7 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
       }
       flow.step("Versionsstand wechseln", branch || "Branch");
     }
+    await pace(2);
     const after = await run(["git", "rev-parse", "HEAD"]);
     const to = readLocalVersion();
     flow.to = to;
@@ -1152,6 +1129,7 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
     } else {
       flow.step("Abhängigkeiten installieren", "package.json unverändert");
     }
+    await pace(3);
 
     // ---------- 5. Assets neu bauen und prüfen ----------
     const build = await buildAssets(ROOT);
@@ -1169,6 +1147,7 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
       return;
     }
     flow.step("Assets neu bauen und prüfen", build.summary[build.summary.length - 1] || "ok");
+    await pace(4);
 
     // ---------- 6. Neustart ----------
     state = {
@@ -1184,6 +1163,7 @@ async function executeRun(flow: Run, from: string, requestedTag: string) {
     };
     persist();
     flow.step("Panel neu starten", supervised ? "Prozess startet neu" : "bitte manuell neu starten");
+    await pace(5);
 
     if (supervised) {
       const progress = flow.progress();

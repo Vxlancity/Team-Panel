@@ -1,5 +1,6 @@
 import { db } from "./db.ts";
 import { isOwner, memberTeamIds, logEvent, touchTask, q, type Task } from "./queries.ts";
+import { notify, taskAudience, describeTargets } from "./notify.ts";
 
 export type Person = { id: number; name: string };
 
@@ -24,9 +25,46 @@ export function canSee(task: Task, viewerId: number): boolean {
   if (task.creator_id === viewerId) return true;
   if (task.assignee_id === viewerId) return true;
   if (task.team_id !== null && memberTeamIds(viewerId).includes(task.team_id)) return true;
+  // Mehrere Ziele: jede Person und jede Gruppe der Aufgabe zählt.
+  if (isTargeted(task.id, viewerId)) return true;
   // Die Warte-Liste ist fuer Owner und Support sichtbar, nicht fuer alle Mitglieder.
   if (task.status === "waiting") return isSupport(viewerId);
   return false;
+}
+
+export type TaskTarget = {
+  id: number;
+  kind: "member" | "team";
+  member_id: number | null;
+  team_id: number | null;
+  name: string;
+};
+
+/** Alle Ziele einer Aufgabe. Leer heißt: kein Ziel (Warteliste, privat, alt). */
+export function taskTargets(taskId: number): TaskTarget[] {
+  return db.query<{ id: number; member_id: number | null; team_id: number | null; name: string | null }, [number]>(`
+    SELECT tt.id, tt.member_id, tt.team_id, COALESCE(m.display_name, t.name) AS name
+    FROM task_targets tt
+    LEFT JOIN members m ON m.id = tt.member_id
+    LEFT JOIN teams t ON t.id = tt.team_id
+    WHERE tt.task_id = ? ORDER BY tt.id`).all(taskId).map((row) => ({
+      id: row.id,
+      kind: row.member_id ? "member" as const : "team" as const,
+      member_id: row.member_id,
+      team_id: row.team_id,
+      name: row.name ?? "?",
+    }));
+}
+
+/** Ist diese Person über irgendein Ziel (Person oder Gruppe) an der Aufgabe? */
+export function isTargeted(taskId: number, memberId: number): boolean {
+  const row = db.query<{ n: number }, [number, number, number]>(`
+    SELECT COUNT(*) AS n FROM task_targets tt
+    WHERE tt.task_id = ? AND (
+      tt.member_id = ? OR
+      (tt.team_id IS NOT NULL AND tt.team_id IN (SELECT team_id FROM team_members WHERE member_id = ?))
+    )`).get(taskId, memberId, memberId);
+  return !!row && row.n > 0;
 }
 
 export function isSupport(memberId: number): boolean {
@@ -93,6 +131,9 @@ export type ApiTask = {
   labels: string[];
   checklist_done: number;
   checklist_total: number;
+  targets: TaskTarget[];
+  repeat_rule: string | null;
+  attachment_count: number;
   blocked: boolean;
   blocked_count: number;
   blockers: { id: number; title: string; status: string }[];
@@ -155,6 +196,7 @@ export function canEditTask(task: Task, memberId: number): boolean {
   if (isOwner(memberId)) return true;
   if (task.assignee_id === memberId) return true;
   if (task.team_id !== null && memberTeamIds(memberId).includes(task.team_id)) return true;
+  if (isTargeted(task.id, memberId)) return true;
   // Persönliche ToDos und offene Wartelisten-Anfragen darf der Ersteller
   // bearbeiten. Ein vom Owner abgeschlossener Auftrag ohne Ziel gehört ihm nicht.
   return task.assignee_id === null && task.team_id === null && task.creator_id === memberId &&
@@ -166,6 +208,7 @@ export function canWorkTask(task: Task, memberId: number): boolean {
   if (isOwner(memberId)) return true;
   if (task.assignee_id === memberId) return true;
   if (task.team_id !== null && memberTeamIds(memberId).includes(task.team_id)) return true;
+  if (isTargeted(task.id, memberId)) return true;
   // Nur echte persönliche ToDos gehören ihrem Ersteller. Eine wartende Meldung
   // oder ein abgeschlossener Auftrag ohne Ziel gehört den Ownern.
   return task.assignee_id === null && task.team_id === null &&
@@ -227,6 +270,11 @@ export function decorate(task: Task, viewerId?: number): ApiTask {
     labels: db.query<{ label: string }, [number]>(
       "SELECT label FROM task_labels WHERE task_id = ? ORDER BY label",
     ).all(task.id).map((row) => row.label),
+    targets: taskTargets(task.id),
+    repeat_rule: (task as Task & { repeat_rule?: string | null }).repeat_rule ?? null,
+    attachment_count: db.query<{ n: number }, [number]>(
+      "SELECT COUNT(*) AS n FROM task_attachments WHERE task_id = ?",
+    ).get(task.id)?.n ?? 0,
     checklist_done: checklist?.done ?? 0,
     checklist_total: checklist?.total ?? 0,
     blocked: isBlocking(task) && allBlockers.some(isBlocking),
@@ -249,23 +297,104 @@ export function getTask(id: number): Task | null {
   return db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(id) ?? null;
 }
 
-/** Setzt Ziel einer Aufgabe: Person oder Gruppe. Nur Owner duerfen zuweisen. */
-export function assign(task: Task, actorId: number, target: { memberId?: number; teamId?: number }) {
-  if (!isOwner(actorId)) throw new HttpError(403, "Nur Owner koennen Aufgaben zuweisen.");
-  if (target.memberId) {
-    if (!q.memberById.get(target.memberId)) throw new HttpError(400, "Mitglied nicht gefunden.");
-    db.query("UPDATE tasks SET assignee_id = ?, team_id = NULL, status = 'assigned', personal = 0 WHERE id = ?")
-      .run(target.memberId, task.id);
-    logEvent(task.id, actorId, "zugewiesen", `an ${memberName(target.memberId)}`);
-  } else if (target.teamId) {
-    const team = db.query<{ id: number }, [number]>("SELECT id FROM teams WHERE id = ?").get(target.teamId);
-    if (!team) throw new HttpError(400, "Gruppe nicht gefunden.");
-    db.query("UPDATE tasks SET team_id = ?, assignee_id = NULL, status = 'assigned', personal = 0 WHERE id = ?")
-      .run(target.teamId, task.id);
-    logEvent(task.id, actorId, "zugewiesen", `an Gruppe ${teamName(target.teamId)}`);
-  } else {
-    throw new HttpError(400, "Ziel fehlt.");
+/** Prüft und normalisiert eine Zielliste: Personen und Gruppen gemischt, ohne Doppelte. */
+function resolveTargets(target: { memberIds?: number[]; teamIds?: number[] }): {
+  memberIds: number[];
+  teamIds: number[];
+  names: string[];
+} {
+  const memberIds = [...new Set((target.memberIds ?? []).filter((id) => Number.isInteger(id) && id > 0))];
+  const teamIds = [...new Set((target.teamIds ?? []).filter((id) => Number.isInteger(id) && id > 0))];
+  if (!memberIds.length && !teamIds.length) throw new HttpError(400, "Ziel fehlt.");
+  if (memberIds.length + teamIds.length > 10) {
+    throw new HttpError(400, "Höchstens 10 Ziele pro Aufgabe.");
   }
+  const names: string[] = [];
+  for (const id of memberIds) {
+    const member = q.memberById.get(id);
+    if (!member || member.active === 0) throw new HttpError(400, "Mitglied nicht gefunden.");
+    names.push(memberName(id));
+  }
+  for (const id of teamIds) {
+    const name = teamName(id);
+    if (!name) throw new HttpError(400, "Gruppe nicht gefunden.");
+    names.push(`Gruppe ${name}`);
+  }
+  return { memberIds, teamIds, names };
+}
+
+/** Schreibt Ziele in die Zieltabelle und hält die alten Einzelspalten synchron. */
+function writeTargets(task: Task, actorId: number, target: { memberIds?: number[]; teamIds?: number[] }) {
+  if (!isOwner(actorId)) throw new HttpError(403, "Nur Owner koennen Aufgaben zuweisen.");
+  const { memberIds, teamIds, names } = resolveTargets(target);
+  db.transaction(() => {
+    db.query("DELETE FROM task_targets WHERE task_id = ?").run(task.id);
+    for (const id of memberIds) {
+      db.query("INSERT INTO task_targets (task_id, member_id) VALUES (?, ?)").run(task.id, id);
+    }
+    for (const id of teamIds) {
+      db.query("INSERT INTO task_targets (task_id, team_id) VALUES (?, ?)").run(task.id, id);
+    }
+    // Alte Spalten bleiben die erste Person bzw. die erste Gruppe – daran hängen
+    // Board-Sichtbarkeit und vorhandene Abfragen.
+    db.query("UPDATE tasks SET assignee_id = ?, team_id = ?, status = 'assigned', personal = 0 WHERE id = ?")
+      .run(memberIds[0] ?? null, teamIds[0] ?? null, task.id);
+  })();
+  logEvent(task.id, actorId, "zugewiesen", describeTargets(names));
+  notify({
+    memberIds: taskAudience({ ...task, assignee_id: memberIds[0] ?? null, team_id: teamIds[0] ?? null, status: "assigned" }),
+    taskId: task.id,
+    kind: "zugewiesen",
+    title: `Neue Aufgabe: ${task.title}`,
+    body: `Dir wurde „${task.title}“ zugewiesen (${describeTargets(names)}).`,
+    actorId,
+  });
+  return names;
+}
+
+/** Setzt Ziel einer Aufgabe: eine Person oder Gruppe. Nur Owner duerfen zuweisen. */
+export function assign(task: Task, actorId: number, target: { memberId?: number; teamId?: number }) {
+  writeTargets(task, actorId, {
+    memberIds: target.memberId ? [target.memberId] : [],
+    teamIds: target.teamId ? [target.teamId] : [],
+  });
+}
+
+/** Ersetzt alle Ziele einer Aufgabe (mehrere Personen und Gruppen). */
+export function setTargets(task: Task, actorId: number, target: { memberIds?: number[]; teamIds?: number[] }) {
+  return writeTargets(task, actorId, target);
+}
+
+/** Prüft Ziele, ohne sie zu schreiben – für das Anlegen ohne Teil-Schreibfehler. */
+export function validateTargets(target: { memberIds?: number[]; teamIds?: number[] }) {
+  return resolveTargets(target);
+}
+
+/** Entfernt genau ein Ziel. Bleibt keins übrig, wandert die Aufgabe in den Eingang. */
+export function removeTarget(task: Task, actorId: number, targetId: number) {
+  if (!isOwner(actorId)) throw new HttpError(403, "Nur Owner koennen Ziele entfernen.");
+  const row = db.query<{ id: number; member_id: number | null; team_id: number | null }, [number, number]>(
+    "SELECT id, member_id, team_id FROM task_targets WHERE id = ? AND task_id = ?",
+  ).get(targetId, task.id);
+  if (!row) throw new HttpError(404, "Ziel nicht gefunden.");
+  db.transaction(() => {
+    db.query("DELETE FROM task_targets WHERE id = ?").run(row.id);
+    const members = db.query<{ member_id: number }, [number]>(
+      "SELECT member_id FROM task_targets WHERE task_id = ? AND member_id IS NOT NULL ORDER BY id",
+    ).all(task.id).map((r) => r.member_id);
+    const teams = db.query<{ team_id: number }, [number]>(
+      "SELECT team_id FROM task_targets WHERE task_id = ? AND team_id IS NOT NULL ORDER BY id",
+    ).all(task.id).map((r) => r.team_id);
+    if (!members.length && !teams.length) {
+      db.query("UPDATE tasks SET assignee_id = NULL, team_id = NULL, status = 'waiting', personal = 0 WHERE id = ?")
+        .run(task.id);
+      logEvent(task.id, actorId, "zurueck_in_warteliste", "letztes Ziel entfernt");
+    } else {
+      db.query("UPDATE tasks SET assignee_id = ?, team_id = ? WHERE id = ?")
+        .run(members[0] ?? null, teams[0] ?? null, task.id);
+      logEvent(task.id, actorId, "ziel_entfernt", row.member_id ? memberName(row.member_id) : teamName(row.team_id ?? 0) ?? "?");
+    }
+  })();
 }
 
 /** Owner schickt eine wartende Aufgabe zurueck in die eigene Warteliste-Kette. */
@@ -275,7 +404,99 @@ export function release(task: Task, actorId: number, note = "") {
   logEvent(task.id, actorId, "zurueck_in_warteliste", note);
 }
 
-export function setStatus(task: Task, actorId: number, status: string) {
+function statusWord(status: string): string {
+  switch (status) {
+    case "done": return "erledigt";
+    case "rejected": return "abgelehnt";
+    case "in_progress": return "in Bearbeitung";
+    case "assigned": return "offen";
+    case "waiting": return "im Eingang";
+    case "private": return "privat";
+    default: return status;
+  }
+}
+
+/** Nächstes Datum für eine Wiederholung (YYYY-MM-DD). */
+function nextRepeatDate(base: string, rule: string): string {
+  const [year, month, day] = base.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (rule === "daily") date.setUTCDate(date.getUTCDate() + 1);
+  else if (rule === "weekly") date.setUTCDate(date.getUTCDate() + 7);
+  else {
+    const targetMonth = date.getUTCMonth();
+    date.setUTCMonth(targetMonth + 1);
+    // 31. Januar + 1 Monat darf nicht in den März rutschen.
+    if (date.getUTCMonth() !== (targetMonth + 1) % 12) date.setUTCDate(0);
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+/** Legt die nächste Ausgabe einer wiederkehrenden Aufgabe an. */
+function spawnRecurring(task: Task, actorId: number): number | null {
+  const row = db.query<{ repeat_rule: string | null; repeat_parent: number | null }, [number]>(
+    "SELECT repeat_rule, repeat_parent FROM tasks WHERE id = ?",
+  ).get(task.id);
+  const rule = row?.repeat_rule ?? null;
+  if (!rule || !["daily", "weekly", "monthly"].includes(rule)) return null;
+
+  const targets = taskTargets(task.id);
+  const memberIds = targets.filter((t) => t.member_id).map((t) => t.member_id!) ;
+  const teamIds = targets.filter((t) => t.team_id).map((t) => t.team_id!);
+  const due = nextRepeatDate(task.due_at || todayIso(), rule);
+  const hasTarget = memberIds.length > 0 || teamIds.length > 0;
+  const status = hasTarget ? "assigned" : task.personal === 1 ? "private" : "waiting";
+
+  const created = db.transaction(() => {
+    const res = db.query(`
+      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id,
+        assignee_id, team_id, personal, ticket, due_at, repeat_rule, repeat_parent)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        task.title,
+        task.description,
+        task.reporter,
+        task.category,
+        task.priority,
+        status,
+        task.creator_id,
+        memberIds[0] ?? null,
+        teamIds[0] ?? null,
+        status === "private" ? 1 : 0,
+        task.ticket,
+        due,
+        rule,
+        row?.repeat_parent ?? task.id,
+      );
+    const id = Number(res.lastInsertRowid);
+    for (const target of targets) {
+      db.query("INSERT INTO task_targets (task_id, member_id, team_id) VALUES (?, ?, ?)")
+        .run(id, target.member_id, target.team_id);
+    }
+    for (const label of db.query<{ label: string }, [number]>(
+      "SELECT label FROM task_labels WHERE task_id = ?",
+    ).all(task.id)) {
+      db.query("INSERT OR IGNORE INTO task_labels (task_id, label) VALUES (?, ?)").run(id, label.label);
+    }
+    logEvent(id, actorId, "wiederholung", `aus #${task.id}`);
+    logEvent(task.id, actorId, "wiederholt", `#${id} am ${due}`);
+    return id;
+  })();
+
+  const fresh = getTask(created);
+  if (fresh) {
+    notify({
+      memberIds: taskAudience(fresh),
+      taskId: created,
+      kind: "wiederholung",
+      title: `Wiederkehrende Aufgabe: ${fresh.title}`,
+      body: `Die nächste Ausgabe ist fällig am ${due}.`,
+      actorId,
+    });
+  }
+  return created;
+}
+
+export function setStatus(task: Task, actorId: number, status: string): number | null {
   const allowed = ["in_progress", "done", "rejected", "assigned", "waiting", "private"];
   if (!allowed.includes(status)) throw new HttpError(400, "Unbekannter Status.");
   const owner = isOwner(actorId);
@@ -354,6 +575,18 @@ export function setStatus(task: Task, actorId: number, status: string) {
     db.query("UPDATE tasks SET status = ? WHERE id = ?").run(status, task.id);
   }
   logEvent(task.id, actorId, "status", status);
+  const audience = taskAudience(task);
+  notify({
+    memberIds: audience,
+    taskId: task.id,
+    kind: "status",
+    title: `Aufgabe ${statusWord(status)}: ${task.title}`,
+    body: `${memberName(actorId)} hat „${task.title}“ auf ${statusWord(status)} gesetzt.`,
+    actorId,
+  });
+  // Abhaken einer wiederkehrenden Aufgabe legt die nächste Ausgabe an.
+  if (status === "done") return spawnRecurring(task, actorId);
+  return null;
 }
 
 export function addComment(task: Task, actorId: number, body: string) {
@@ -363,6 +596,14 @@ export function addComment(task: Task, actorId: number, body: string) {
     .run(task.id, actorId, trimmed);
   touchTask(task.id);
   logEvent(task.id, actorId, "kommentar", trimmed.slice(0, 200));
+  notify({
+    memberIds: taskAudience(task),
+    taskId: task.id,
+    kind: "kommentar",
+    title: `Neuer Kommentar: ${task.title}`,
+    body: `${memberName(actorId)}: ${trimmed.slice(0, 300)}`,
+    actorId,
+  });
 }
 
 /* ---------------- Checklisten ---------------- */

@@ -3,7 +3,7 @@ import {
   currentMember, createSession, sessionCookie, clearCookie, sessionToken, destroySession,
   hashPassword, verifyPassword, oauthStateCookie, clearOAuthStateCookie, parseCookies,
 } from "./auth.ts";
-import { isOwner, memberTeamIds, q, logEvent, ensureOwner, type Task } from "./queries.ts";
+import { activeOwnerCount, isOwner, memberTeamIds, q, logEvent, logMemberEvent, ensureOwner, type Task } from "./queries.ts";
 import { panelName, setSetting, setupNeeded } from "./settings.ts";
 import {
   authorizeUrl, createOAuthState, discordConfig, DiscordError, exchangeCode, fetchDiscordGuilds,
@@ -16,8 +16,16 @@ import {
   canSee, canWorkTask, checklistItems,
   countsFor, decorate, deleteChecklistItem, getTask, HttpError, isOpen, isSupport, isUnfinished,
   isValidDueDate,
-  normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso,
+  normalizeLabels, release, removeDependency, replaceLabels, setChecklistItem, setStatus, todayIso, validateTargets,
 } from "./tasks.ts";
+import { removeTarget, setTargets } from "./tasks.ts";
+import { listNotifications, markRead, notificationSettings, setNotificationSettings, unreadCount } from "./notify.ts";
+import { addFile, addLink, attachmentFile, deleteAttachment, listAttachments, uploadStats } from "./attachments.ts";
+import { addMeetingItem, deleteMeeting, deleteMeetingItem, meetingItems, setMeetingDecision, setMeetingItemDone, taskFromMeetingItem } from "./meetings.ts";
+import { backupDatabase, backupPath, listBackups } from "./backup.ts";
+import { applyRoleSync, botReady, guildMemberRoles, removeRoleMapping, roleMappings, setRoleMapping } from "./discord-bot.ts";
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import {
   applyUpdate, beginMaintenance, getUpdateState, isSupervised, maintenanceForToken, refreshUpdateState, setUpdateChannel,
 } from "./update.ts";
@@ -214,6 +222,16 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       } else {
         member = findOrCreateDiscordMember(user, config);
       }
+      // Entfernte Konten bekommen auch über Discord keine neue Sitzung.
+      if (member.active === 0) {
+        const target = pending.mode === "link" ? "/?view=settings&auth=" : "/?auth=";
+        return redirect(target + "removed", [clear]);
+      }
+      // Rollen-Sync beim Login: nur gemappte Gruppen werden angefasst.
+      if (botReady()) {
+        const roles = await guildMemberRoles(config.guildId, user.id);
+        if (roles) applyRoleSync(member.id, roles);
+      }
       const token = createSession(member.id);
       const target = pending.mode === "link" ? "/?view=settings&auth=discord_linked" : "/";
       return redirect(target, [clear, sessionCookie(token)]);
@@ -236,6 +254,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const member = q.memberByUsername.get(username);
     if (!member || !(await verifyPassword(password, member.password ?? ""))) {
       return json({ error: "Benutzername oder Passwort falsch." }, 401);
+    }
+    if (member.active === 0) {
+      return json({ error: "Dieses Konto wurde entfernt. Bitte wende dich an einen Owner." }, 403);
     }
     const token = createSession(member.id);
     return json(
@@ -261,6 +282,97 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     });
   }
 
+  // ---------- Einladung und Passwort-Reset (ohne Login) ----------
+  // Der Link enthält nur ein zufälliges Token; das Konto entsteht erst beim
+  // Setzen des Passworts. Ein benutzter oder abgelaufener Link verrät nichts.
+  if (parts[0] === "invites" && parts[1] && parts.length === 2 && method === "GET") {
+    const row = db.query<{
+      kind: string; username: string; display_name: string; role: string; expires_at: string;
+      used_at: string | null; expired: number; member_name: string | null; member_active: number | null;
+      member_username: string | null;
+    }, [string]>(`
+      SELECT i.kind, i.username, i.display_name, i.role, i.expires_at, i.used_at,
+        (i.expires_at < datetime('now')) AS expired,
+        m.display_name AS member_name, m.username AS member_username, m.active AS member_active
+      FROM invites i LEFT JOIN members m ON m.id = i.member_id
+      WHERE i.token = ?`).get(parts[1]);
+    if (!row) return json({ error: "Dieser Link ist ungültig." }, 404);
+    if (row.used_at) return json({ error: "Dieser Link wurde bereits benutzt." }, 410);
+    if (row.expired) return json({ error: "Dieser Link ist abgelaufen." }, 410);
+    if (row.kind === "reset" && (!row.member_name || row.member_active === 0)) {
+      return json({ error: "Dieses Konto ist nicht verfügbar." }, 410);
+    }
+    return json({
+      kind: row.kind,
+      username: row.kind === "reset" ? (row.member_username ?? "") : row.username,
+      display_name: row.kind === "reset" ? row.member_name : row.display_name,
+      role: row.role,
+      panel_name: panelName(),
+      expires_at: row.expires_at,
+    });
+  }
+
+  if (parts[0] === "invites" && parts[1] && parts.length === 2 && method === "POST") {
+    const token = parts[1];
+    const row = db.query<{
+      kind: string; username: string; display_name: string; role: string; member_id: number | null; team_id: number | null;
+      expired: number; used_at: string | null;
+    }, [string]>(`
+      SELECT kind, username, display_name, role, member_id, team_id, used_at,
+        (expires_at < datetime('now')) AS expired
+      FROM invites WHERE token = ?`).get(token);
+    if (!row) return json({ error: "Dieser Link ist ungültig." }, 404);
+    if (row.used_at) return json({ error: "Dieser Link wurde bereits benutzt." }, 410);
+    if (row.expired) return json({ error: "Dieser Link ist abgelaufen." }, 410);
+    const b = await body(req);
+    const password = str(b.password);
+    if (password.length < 8 || password.length > 200) {
+      return json({ error: "Das Passwort braucht 8–200 Zeichen." }, 400);
+    }
+    let memberId: number;
+    if (row.kind === "invite") {
+      if (!/^[a-z0-9_.-]{3,32}$/.test(row.username)) return json({ error: "Der Link enthält keinen gültigen Benutzernamen." }, 400);
+      const display = str(b.display_name, row.display_name).trim() || row.display_name;
+      if (!display || display.length > 40) return json({ error: "Der Anzeigename braucht 1–40 Zeichen." }, 400);
+      const hash = await hashPassword(password);
+      try {
+        memberId = db.transaction(() => {
+          const fresh = db.query<{ used_at: string | null }, [string]>("SELECT used_at FROM invites WHERE token = ?").get(token);
+          if (fresh?.used_at) throw new HttpError(410, "Dieser Link wurde bereits benutzt.");
+          if (q.memberByUsername.get(row.username)) throw new HttpError(409, "Benutzername ist vergeben.");
+          const res = db.query("INSERT INTO members (username, password, display_name, role) VALUES (?, ?, ?, ?)")
+            .run(row.username, hash, display, row.role === "owner" ? "owner" : "member");
+          const id = Number(res.lastInsertRowid);
+          if (row.team_id) {
+            db.query("INSERT OR IGNORE INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 0)")
+              .run(row.team_id, id);
+          }
+          db.query("UPDATE invites SET used_at = datetime('now') WHERE token = ?").run(token);
+          return id;
+        })();
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+      logMemberEvent(memberId, memberId, "joined", { username: row.username });
+    } else {
+      const member = row.member_id ? q.memberById.get(row.member_id) : null;
+      if (!member || member.active === 0) return json({ error: "Dieses Konto ist nicht verfügbar." }, 410);
+      const hash = await hashPassword(password);
+      db.transaction(() => {
+        const fresh = db.query<{ used_at: string | null }, [string]>("SELECT used_at FROM invites WHERE token = ?").get(token);
+        if (fresh?.used_at) throw new HttpError(410, "Dieser Link wurde bereits benutzt.");
+        db.query("UPDATE members SET password = ? WHERE id = ?").run(hash, member.id);
+        db.query("DELETE FROM sessions WHERE member_id = ?").run(member.id);
+        db.query("UPDATE invites SET used_at = datetime('now') WHERE token = ?").run(token);
+      })();
+      memberId = member.id;
+      logMemberEvent(member.id, member.id, "password_reset", {});
+    }
+    const session = createSession(memberId);
+    return json({ ok: true }, 200, { "set-cookie": sessionCookie(session) });
+  }
+
   // Wartungsseite: läuft ohne Login (der Prozess startet gerade neu), aber nur mit dem Token aus der Update-Antwort.
   // Nach dem Neustart hat der laufende Prozess oft noch keinen Lauf im Speicher – dann
   // kommt 200 mit leerem Status, damit die Seite einen Start-Knopf anbietet statt zu hängen.
@@ -273,6 +385,54 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
 
   const me = requireLogin(req);
 
+  // ---------- Globale Suche ----------
+  // Eine Abfrage über Aufgaben, Kommentare, Besprechungen und Personen. Die
+  // Rechteprüfung passiert serverseitig über canSee – nie im Browser.
+  if (parts[0] === "search" && parts.length === 1 && method === "GET") {
+    const raw = (new URL(req.url).searchParams.get("q") ?? "").trim();
+    if (raw.length < 2) return json({ tasks: [], comments: [], meetings: [], members: [] });
+    const like = "%" + raw.toLowerCase() + "%";
+    const taskRows = db.query<Task, [string, string, string]>(`
+      SELECT * FROM tasks
+      WHERE lower(title) LIKE ? OR lower(description) LIKE ? OR lower(ticket) LIKE ?
+      ORDER BY updated_at DESC LIMIT 40`).all(like, like, like)
+      .filter((task) => canSee(task, me.id))
+      .slice(0, 6)
+      .map((task) => ({ id: task.id, title: task.title, status: task.status, due_at: task.due_at }));
+    const commentRows = db.query<{
+      id: number; task_id: number; body: string; title: string; author: string; created_at: string;
+    }, [string]>(`
+      SELECT c.id, c.task_id, substr(c.body, 1, 160) AS body, t.title, m.display_name AS author, c.created_at
+      FROM task_comments c JOIN tasks t ON t.id = c.task_id JOIN members m ON m.id = c.author_id
+      WHERE lower(c.body) LIKE ? ORDER BY c.id DESC LIMIT 40`).all(like)
+      .filter((row) => {
+        const task = getTask(row.task_id);
+        return Boolean(task && canSee(task, me.id));
+      })
+      .slice(0, 5);
+    const meetingRows = db.query<{ id: number; title: string; starts_at: string }, [string, string]>(`
+      SELECT id, title, starts_at FROM meetings
+      WHERE lower(title) LIKE ? OR lower(notes) LIKE ? ORDER BY starts_at DESC LIMIT 5`).all(like, like);
+    const memberRows = db.query<{ id: number; display_name: string; username: string }, [string, string]>(`
+      SELECT id, display_name, username FROM members
+      WHERE active = 1 AND (lower(display_name) LIKE ? OR lower(username) LIKE ?)
+      ORDER BY display_name LIMIT 5`).all(like, like);
+    return json({ tasks: taskRows, comments: commentRows, meetings: meetingRows, members: memberRows });
+  }
+
+  // ---------- Sprache der Oberfläche ----------
+  if (parts[0] === "me" && parts[1] === "language" && method === "POST") {
+    const b = await body(req);
+    const language = str(b.language).toLowerCase();
+    // Die Anzeige kennt ihre Sprachen selbst (public/i18n.js); hier wird nur ein
+    // sauberer Sprachcode gespeichert, damit weitere Sprachen ohne Serveränderung gehen.
+    if (!/^[a-z]{2,3}(?:-[a-z]{2,4})?$/.test(language)) {
+      return json({ error: "Diese Sprache wird nicht unterstützt." }, 400);
+    }
+    db.query("UPDATE members SET language = ? WHERE id = ?").run(language, me.id);
+    return json({ language });
+  }
+
   // ---------- Discord-Verknüpfung lösen ----------
   if (parts[0] === "auth" && parts[1] === "discord" && parts[2] === "unlink" && method === "POST") {
     const config = discordConfig();
@@ -284,10 +444,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       return json({ error: "Dieses Konto hat keinen lokalen Login. Die Verknüpfung kann nicht gelöst werden." }, 400);
     }
     const otherLinkedOwners = db.query<{ n: number }, [number]>(`
-      SELECT COUNT(*) AS n FROM team_members tm
-      JOIN teams t ON t.id = tm.team_id
-      JOIN members m ON m.id = tm.member_id
-      WHERE t.name = 'Owner' AND tm.is_lead = 1 AND m.discord_id IS NOT NULL AND m.id != ?
+      SELECT COUNT(*) AS n FROM members
+      WHERE role = 'owner' AND active = 1 AND discord_id IS NOT NULL AND id != ?
     `).get(me.id)?.n ?? 0;
     if (!config.allowPassword && otherLinkedOwners > 0) {
       return json({
@@ -386,12 +544,23 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const all = db.query<Task, []>("SELECT * FROM tasks").all();
     const visible = all.filter((t) => canSee(t, me.id));
     const update = getUpdateState();
+    const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ");
+    const stats = {
+      done_7d: visible.filter((t) => t.status === "done" && t.updated_at >= weekAgo).length,
+      oldest_waiting_at: visible
+        .filter((t) => t.status === "waiting")
+        .map((t) => t.created_at)
+        .sort()[0] ?? null,
+      open_total: visible.filter(isUnfinished).length,
+    };
     return json({
       member: me,
       is_owner: owner,
       is_support: isSupport(me.id),
       version: update.current,
       panel_name: panelName(),
+      notifications: { unread: unreadCount(me.id), settings: notificationSettings(me.id), bot_ready: botReady() },
+      stats,
       admin: owner
         ? {
             update_available: update.update_available,
@@ -399,6 +568,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
             update_target: update.target_version,
             discord_enabled: discordConfig().enabled,
             discord_missing: discordConfig().missing,
+            bot_ready: botReady(),
+            backups: listBackups().slice(0, 10),
+            uploads: uploadStats(),
           }
         : null,
       update: {
@@ -512,6 +684,18 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       list = list
         .filter((t) => t.assignee_id === me.id || (t.team_id !== null && myTeams.includes(t.team_id)))
         .filter(isOpen);
+    } else if (view === "mine_open") {
+      // Meine Aufgaben: alles, was mir über ein Ziel gehört – offen, überfällig oder heute.
+      list = list
+        .filter((t) => t.assignee_id === me.id || (t.team_id !== null && myTeams.includes(t.team_id)) ||
+          (t.personal === 1 && t.creator_id === me.id) ||
+          db.query<{ n: number }, [number, number, number]>(
+            `SELECT COUNT(*) AS n FROM task_targets tt WHERE tt.task_id = ? AND (tt.member_id = ? OR
+              (tt.team_id IS NOT NULL AND tt.team_id IN (SELECT team_id FROM team_members WHERE member_id = ?)))`,
+          ).get(t.id, me.id, me.id)!.n > 0)
+        .filter(isUnfinished);
+    } else if (view === "done_by_me") {
+      list = list.filter((t) => t.status === "done" && t.assignee_id === me.id);
     } else if (view === "waiting") {
       list = list.filter((t) => t.status === "waiting");
     } else if (view === "mine") {
@@ -527,7 +711,10 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     if (search) {
       list = list.filter(
         (t) => t.title.toLowerCase().includes(search) || t.description.toLowerCase().includes(search) ||
-          t.reporter.toLowerCase().includes(search),
+          t.reporter.toLowerCase().includes(search) || t.category.toLowerCase().includes(search) ||
+          db.query<{ n: number }, [number, string]>(`
+            SELECT COUNT(*) AS n FROM task_labels WHERE task_id = ? AND label LIKE '%' || ? || '%'`
+          ).get(t.id, search)!.n > 0,
       );
     }
     return json({ tasks: list.map((task) => decorate(task, me.id)), counts });
@@ -555,29 +742,36 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const toOwner = b.to_owner === true;
     const directMember = num(b.assignee_id);
     const directTeam = num(b.team_id);
+    const manyMembers = Array.isArray(b.member_ids)
+      ? b.member_ids.map((v) => num(v)).filter((v): v is number => !!v) : [];
+    const manyTeams = Array.isArray(b.team_ids)
+      ? b.team_ids.map((v) => num(v)).filter((v): v is number => !!v) : [];
+    const repeatRule = ["daily", "weekly", "monthly"].includes(str(b.repeat_rule)) ? str(b.repeat_rule) : null;
 
-    // Nur Owner duerfen jemanden zuweisen – auch beim direkten Anlegen.
-    if ((directMember || directTeam) && !isOwner(me.id)) {
-      return json({ error: "Nur Owner können Aufgaben zuweisen." }, 403);
+    // Effektive Ziele vor dem Anlegen prüfen: sonst bliebe bei einem ungültigen
+    // Ziel eine halb angelegte Aufgabe zurück.
+    const targetMembers = manyMembers.length ? manyMembers : directMember ? [directMember] : [];
+    const targetTeams = manyTeams.length ? manyTeams : directTeam ? [directTeam] : [];
+    if (targetMembers.length || targetTeams.length) {
+      if (!isOwner(me.id)) return json({ error: "Nur Owner können Aufgaben zuweisen." }, 403);
+      try {
+        validateTargets({ memberIds: targetMembers, teamIds: targetTeams });
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
     }
-
     if (toOwner) {
       status = "waiting";
-    } else if (directMember) {
-      const target = q.memberById.get(directMember);
-      if (!target) return json({ error: "Mitglied nicht gefunden." }, 400);
-      assigneeId = directMember;
+    } else if (targetMembers.length || targetTeams.length) {
       status = "assigned";
-    } else if (directTeam) {
-      const team = db.query<{ id: number }, [number]>("SELECT id FROM teams WHERE id = ?").get(directTeam);
-      if (!team) return json({ error: "Gruppe nicht gefunden." }, 400);
-      teamId = directTeam;
-      status = "assigned";
+      assigneeId = targetMembers[0] ?? null;
+      teamId = targetTeams[0] ?? null;
     }
 
     const res = db.query(`
-      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id, assignee_id, team_id, personal, ticket, due_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      INSERT INTO tasks (title, description, reporter, category, priority, status, creator_id, assignee_id, team_id, personal, ticket, due_at, repeat_rule)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         title,
         str(b.description),
@@ -591,11 +785,17 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         status === "private" ? 1 : 0,
         str(b.ticket).trim(),
         due || null,
+        repeatRule,
       );
     const id = Number(res.lastInsertRowid);
     if (labels.length) replaceLabels(id, labels);
     logEvent(id, me.id, "erstellt", status);
     if (status === "waiting") logEvent(id, me.id, "in_warteliste");
+    // Auch ein einzelnes Ziel wird als Zielzeile geschrieben – sonst fehlt es
+    // beim Entfernen eines Kontos und in der Ziel-Ansicht.
+    if (targetMembers.length || targetTeams.length) {
+      setTargets(getTask(id)!, me.id, { memberIds: targetMembers, teamIds: targetTeams });
+    }
     return json({ task: decorate(getTask(id)!, me.id) }, 201);
   }
 
@@ -621,11 +821,79 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         comments,
         events,
         checklist: checklistItems(task.id),
+        attachments: listAttachments(task.id),
         is_owner: owner,
         can_edit: canEditTask(task, me.id),
         can_work: canWorkTask(task, me.id),
         can_delete: canDeleteTask(task, me.id),
       });
+    }
+
+    // ---------- Anhänge: Links und Dateien ----------
+    if (parts[2] === "attachments" && parts.length === 3 && method === "POST") {
+      if (!canEditTask(task, me.id) && !canWorkTask(task, me.id)) return json({ error: "Kein Zugriff." }, 403);
+      const b = await body(req);
+      try {
+        addLink(task.id, me.id, str(b.label), str(b.url));
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+      return json({ attachments: listAttachments(task.id) }, 201);
+    }
+
+    if (parts[2] === "attachments" && parts[3] === "file" && method === "POST") {
+      if (!canEditTask(task, me.id) && !canWorkTask(task, me.id)) return json({ error: "Kein Zugriff." }, 403);
+      try {
+        const form = await req.formData();
+        const file = form.get("file");
+        if (!(file instanceof File)) return json({ error: "Datei fehlt." }, 400);
+        await addFile(task.id, me.id, file, str(form.get("label")));
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+      return json({ attachments: listAttachments(task.id) }, 201);
+    }
+
+    if (parts[2] === "attachments" && parts[3] && method === "DELETE") {
+      const attachmentId = num(parts[3]);
+      if (!attachmentId) return json({ error: "Ungültige ID." }, 400);
+      try {
+        deleteAttachment(task.id, me.id, attachmentId, canEditTask(task, me.id) || canWorkTask(task, me.id));
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+      return json({ attachments: listAttachments(task.id) });
+    }
+
+    // ---------- Mehrere Ziele ----------
+    if (parts[2] === "targets" && parts.length === 3 && method === "POST") {
+      const b = await body(req);
+      const memberIds = Array.isArray(b.member_ids)
+        ? b.member_ids.map((v) => num(v)).filter((v): v is number => !!v) : [];
+      const teamIds = Array.isArray(b.team_ids)
+        ? b.team_ids.map((v) => num(v)).filter((v): v is number => !!v) : [];
+      try {
+        setTargets(task, me.id, { memberIds, teamIds });
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+      return json({ task: decorate(getTask(id)!, me.id) });
+    }
+
+    if (parts[2] === "targets" && parts[3] && method === "DELETE") {
+      const targetId = num(parts[3]);
+      if (!targetId) return json({ error: "Ungültige ID." }, 400);
+      try {
+        removeTarget(task, me.id, targetId);
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+      return json({ task: decorate(getTask(id)!, me.id) });
     }
 
     // ---------- Planung: Fälligkeit und Labels ----------
@@ -647,7 +915,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
           throw err;
         }
       }
-      if (due === undefined && labels === null) return json({ error: "Keine Änderung übergeben." }, 400);
+      if (due === undefined && labels === null && !("repeat_rule" in b)) {
+        return json({ error: "Keine Änderung übergeben." }, 400);
+      }
       const detail: string[] = [];
       db.transaction(() => {
         if (due !== undefined) {
@@ -657,6 +927,12 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         if (labels !== null) {
           replaceLabels(id, labels);
           detail.push(labels.length ? `Labels: ${labels.join(", ")}` : "Labels entfernt");
+        }
+        if ("repeat_rule" in b) {
+          const rule = str(b.repeat_rule);
+          const value = ["daily", "weekly", "monthly"].includes(rule) ? rule : null;
+          db.query("UPDATE tasks SET repeat_rule = ? WHERE id = ?").run(value, id);
+          detail.push(value ? `wiederholt sich ${value === "daily" ? "täglich" : value === "weekly" ? "wöchentlich" : "monatlich"}` : "Wiederholung aus");
         }
         if (detail.length) logEvent(id, me.id, "planung", detail.join(" · ").slice(0, 200));
       })();
@@ -753,11 +1029,14 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
 
   // ---------- Teammitglieder / Profile ----------
   if (parts[0] === "members" && parts.length === 1 && method === "GET") {
+    const owner = isOwner(me.id);
+    // Entfernte Konten sieht nur, wer sie wiederherstellen kann.
+    const list = owner ? q.allMembersWithInactive.all() : q.allMembers.all();
     return json({
-      members: q.allMembers.all().map((m) => ({
+      members: list.map((m) => ({
         ...m,
         teams: q.memberTeams.all(m.id),
-        is_owner: isOwner(m.id),
+        is_owner: m.role === "owner" && m.active !== 0,
       })),
     });
   }
@@ -769,6 +1048,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const username = str(b.username).trim().toLowerCase();
     const password = str(b.password);
     const teamId = num(b.team_id);
+    const role = str(b.role, "member");
     if (!display || display.length > 40) {
       return json({ error: "Der Anzeigename braucht 1–40 Zeichen." }, 400);
     }
@@ -777,6 +1057,9 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
     if (password.length < 8 || password.length > 200) {
       return json({ error: "Das Passwort braucht 8–200 Zeichen." }, 400);
+    }
+    if (role !== "owner" && role !== "member") {
+      return json({ error: "Unbekannte Rolle." }, 400);
     }
     if (q.memberByUsername.get(username)) {
       return json({ error: "Benutzername ist vergeben." }, 409);
@@ -789,8 +1072,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     try {
       const id = db.transaction(() => {
         if (q.memberByUsername.get(username)) throw new HttpError(409, "Benutzername ist vergeben.");
-        const res = db.query("INSERT INTO members (username, password, display_name) VALUES (?, ?, ?)")
-          .run(username, hash, display);
+        const res = db.query("INSERT INTO members (username, password, display_name, role) VALUES (?, ?, ?, ?)")
+          .run(username, hash, display, role);
         const memberId = Number(res.lastInsertRowid);
         if (teamId) {
           db.query("INSERT OR IGNORE INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 0)")
@@ -798,6 +1081,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         }
         return memberId;
       })();
+      logMemberEvent(me.id, id, "created", { role });
       return json({ id }, 201);
     } catch (err) {
       if (err instanceof HttpError) return json({ error: err.message }, err.status);
@@ -805,11 +1089,208 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
   }
 
+  // Konto bearbeiten: Name, Benutzername, Passwort und Rolle – jederzeit änderbar.
+  if (parts[0] === "members" && parts[1] && parts.length === 2 && method === "PATCH") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Mitglieder bearbeiten." }, 403);
+    const id = num(parts[1]);
+    if (!id) return json({ error: "Ungültige ID." }, 400);
+    const target = q.memberById.get(id);
+    if (!target) return json({ error: "Mitglied nicht gefunden." }, 404);
+    const b = await body(req);
+    const display = typeof b.display_name === "string" ? b.display_name.trim() : null;
+    const username = typeof b.username === "string" ? b.username.trim().toLowerCase() : null;
+    const password = typeof b.password === "string" ? b.password : null;
+    const role = typeof b.role === "string" ? b.role : null;
+    if (display !== null && (!display || display.length > 40)) {
+      return json({ error: "Der Anzeigename braucht 1–40 Zeichen." }, 400);
+    }
+    if (username !== null && !/^[a-z0-9_.-]{3,32}$/.test(username)) {
+      return json({ error: "Ungültiger Benutzername (3–32 Zeichen: a–z, 0–9, _ . -)." }, 400);
+    }
+    if (username !== null) {
+      const existing = q.memberByUsername.get(username);
+      if (existing && existing.id !== id) return json({ error: "Benutzername ist vergeben." }, 409);
+    }
+    if (password !== null && password !== "" && (password.length < 8 || password.length > 200)) {
+      return json({ error: "Das Passwort braucht 8–200 Zeichen." }, 400);
+    }
+    if (role !== null && role !== "owner" && role !== "member") {
+      return json({ error: "Unbekannte Rolle." }, 400);
+    }
+    const changes: { field: string; from?: string; to?: string }[] = [];
+    if (display !== null && display !== target.display_name) {
+      changes.push({ field: "name", from: target.display_name, to: display });
+    }
+    if (username !== null && username !== target.username) {
+      changes.push({ field: "username", from: target.username, to: username });
+    }
+    if (role !== null && role !== (target.role ?? "member")) {
+      changes.push({ field: "role", from: target.role ?? "member", to: role });
+    }
+    if (password) changes.push({ field: "password" });
+    const fields: string[] = [];
+    const values: (string | number)[] = [];
+    if (display !== null) { fields.push("display_name = ?"); values.push(display); }
+    if (username !== null) { fields.push("username = ?"); values.push(username); }
+    if (role !== null) { fields.push("role = ?"); values.push(role); }
+    if (password) { fields.push("password = ?"); values.push(await hashPassword(password)); }
+    try {
+      db.transaction(() => {
+        // Prüfung in der Transaktion: zwei gleichzeitige Anfragen dürfen nicht
+        // gemeinsam das letzte Owner-Konto herabstufen.
+        if (role === "member" && isOwner(id) && activeOwnerCount() <= 1) {
+          throw new HttpError(400, "Mindestens ein aktives Owner-Konto muss bleiben.");
+        }
+        if (fields.length) {
+          values.push(id);
+          db.query(`UPDATE members SET ${fields.join(", ")} WHERE id = ?`).run(...values);
+        }
+      })();
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    if (changes.length) logMemberEvent(me.id, id, "updated", { changes });
+    return json({ member: q.memberById.get(id), is_owner: isOwner(id) });
+  }
+
+  // Konto entfernen: deaktiviert den Zugang, lässt Aufgaben und Verlauf stehen.
+  if (parts[0] === "members" && parts[1] && parts.length === 2 && method === "DELETE") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Mitglieder entfernen." }, 403);
+    const id = num(parts[1]);
+    if (!id) return json({ error: "Ungültige ID." }, 400);
+    if (id === me.id) return json({ error: "Du kannst dein eigenes Konto nicht entfernen." }, 400);
+    const target = q.memberById.get(id);
+    if (!target) return json({ error: "Mitglied nicht gefunden." }, 404);
+    let affected: number;
+    try {
+      affected = db.transaction(() => {
+        if (isOwner(id) && activeOwnerCount() <= 1) {
+          throw new HttpError(400, "Mindestens ein aktives Owner-Konto muss bleiben.");
+        }
+        db.query("DELETE FROM sessions WHERE member_id = ?").run(id);
+        db.query("DELETE FROM oauth_states WHERE member_id = ?").run(id);
+        const taskIds = db.query<{ task_id: number }, [number]>(
+          "SELECT DISTINCT task_id FROM task_targets WHERE member_id = ?",
+        ).all(id).map((row) => row.task_id);
+        db.query("DELETE FROM task_targets WHERE member_id = ?").run(id);
+        let returned = 0;
+        for (const taskId of taskIds) {
+          const rest = db.query<{ member_id: number | null; team_id: number | null }, [number]>(
+            "SELECT member_id, team_id FROM task_targets WHERE task_id = ? ORDER BY id",
+          ).all(taskId);
+          if (!rest.length) {
+            // Ohne Ziel gehört die Aufgabe zurück in die Owner-Warteliste.
+            const res = db.query(`UPDATE tasks SET status = 'waiting', assignee_id = NULL, team_id = NULL,
+              personal = 0, updated_at = datetime('now')
+              WHERE id = ? AND status IN ('assigned', 'in_progress')`).run(taskId);
+            if (res.changes > 0) {
+              logEvent(taskId, me.id, "zurueck_in_warteliste", "Konto entfernt");
+              returned += 1;
+            }
+          } else {
+            db.query("UPDATE tasks SET assignee_id = ?, team_id = ?, updated_at = datetime('now') WHERE id = ?")
+              .run(
+                rest.find((row) => row.member_id !== null)?.member_id ?? null,
+                rest.find((row) => row.team_id !== null)?.team_id ?? null,
+                taskId,
+              );
+          }
+        }
+        db.query("UPDATE members SET active = 0 WHERE id = ?").run(id);
+        return returned;
+      })();
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    logMemberEvent(me.id, id, "removed", { tasks_returned: affected });
+    return json({ ok: true, tasks_returned: affected });
+  }
+
+  if (parts[0] === "members" && parts[1] && parts[2] === "restore" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Konten wiederherstellen." }, 403);
+    const id = num(parts[1]);
+    if (!id) return json({ error: "Ungültige ID." }, 400);
+    if (!q.memberById.get(id)) return json({ error: "Mitglied nicht gefunden." }, 404);
+    db.query("UPDATE members SET active = 1 WHERE id = ?").run(id);
+    logMemberEvent(me.id, id, "restored", {});
+    return json({ ok: true });
+  }
+
+  // Einladungslink anlegen: Das Konto entsteht erst, wenn die Person ihr
+  // Passwort setzt. So muss der Owner nie ein fremdes Passwort kennen.
+  if (parts[0] === "members" && parts[1] === "invites" && parts.length === 2 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen einladen." }, 403);
+    const b = await body(req);
+    const display = str(b.display_name).trim();
+    const username = str(b.username).trim().toLowerCase();
+    const role = str(b.role, "member");
+    const teamId = num(b.team_id);
+    if (!display || display.length > 40) {
+      return json({ error: "Der Anzeigename braucht 1–40 Zeichen." }, 400);
+    }
+    if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+      return json({ error: "Ungültiger Benutzername (3–32 Zeichen: a–z, 0–9, _ . -)." }, 400);
+    }
+    if (role !== "owner" && role !== "member") return json({ error: "Unbekannte Rolle." }, 400);
+    if (q.memberByUsername.get(username)) return json({ error: "Benutzername ist vergeben." }, 409);
+    if (teamId) {
+      const team = db.query<{ id: number }, [number]>("SELECT id FROM teams WHERE id = ?").get(teamId);
+      if (!team) return json({ error: "Gruppe nicht gefunden." }, 400);
+    }
+    const days = Math.min(Math.max(Math.trunc(num(b.expires_in_days) ?? 7), 1), 30);
+    const token = crypto.randomUUID().replaceAll("-", "") + Math.random().toString(36).slice(2);
+    const expires = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ");
+    db.query("DELETE FROM invites WHERE kind = 'invite' AND used_at IS NULL AND username = ?").run(username);
+    db.query(`INSERT INTO invites (token, kind, username, display_name, role, team_id, created_by, expires_at)
+      VALUES (?, 'invite', ?, ?, ?, ?, ?, ?)`)
+      .run(token, username, display, role, teamId ?? null, me.id, expires);
+    logMemberEvent(me.id, null, "invite", { username });
+    return json({ token, url: requestOrigin(req) + "/invite?token=" + token, expires_at: expires }, 201);
+  }
+
+  // Reset-Link: Der Owner teilt ihn weiter, das Passwort setzt die Person selbst.
+  if (parts[0] === "members" && parts[1] && parts[2] === "reset-link" && parts.length === 3 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Passwörter zurücksetzen." }, 403);
+    const id = num(parts[1]);
+    if (!id) return json({ error: "Ungültige ID." }, 400);
+    const target = q.memberById.get(id);
+    if (!target) return json({ error: "Mitglied nicht gefunden." }, 404);
+    if (target.active === 0) return json({ error: "Entfernte Konten können kein Passwort zurücksetzen." }, 400);
+    const token = crypto.randomUUID().replaceAll("-", "") + Math.random().toString(36).slice(2);
+    const expires = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ");
+    db.query("DELETE FROM invites WHERE kind = 'reset' AND member_id = ? AND used_at IS NULL").run(id);
+    db.query("INSERT INTO invites (token, kind, member_id, created_by, expires_at) VALUES (?, 'reset', ?, ?, ?)")
+      .run(token, id, me.id, expires);
+    logMemberEvent(me.id, id, "reset_link", {});
+    return json({ token, url: requestOrigin(req) + "/invite?token=" + token, expires_at: expires }, 201);
+  }
+
+  // Verlauf der Mitgliederverwaltung (nur Owner).
+  if (parts[0] === "members" && parts[1] === "audit" && parts.length === 2 && method === "GET") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen den Verlauf sehen." }, 403);
+    const limit = Math.min(Math.max(num(new URL(req.url).searchParams.get("limit")) ?? 40, 1), 100);
+    const events = db.query<{
+      id: number; kind: string; detail: string; created_at: string;
+      actor: string; target: string | null; target_username: string | null;
+    }, [number]>(`
+      SELECT e.id, e.kind, e.detail, e.created_at,
+        a.display_name AS actor,
+        t.display_name AS target, t.username AS target_username
+      FROM member_events e
+      JOIN members a ON a.id = e.actor_id
+      LEFT JOIN members t ON t.id = e.target_id
+      ORDER BY e.id DESC LIMIT ?`).all(limit);
+    return json({ events });
+  }
+
   if (parts[0] === "members" && parts[1] && method === "GET") {
     const id = num(parts[1]);
     if (!id) return json({ error: "Ungültige ID." }, 400);
     const member = q.memberById.get(id);
     if (!member) return json({ error: "Mitglied nicht gefunden." }, 404);
+    if (member.active === 0 && !isOwner(me.id)) return json({ error: "Mitglied nicht gefunden." }, 404);
     const tasks = db.query<Task, [number, number, number]>(
       "SELECT * FROM tasks WHERE assignee_id = ? OR creator_id = ? OR team_id IN (SELECT team_id FROM team_members WHERE member_id = ?) ORDER BY updated_at DESC",
     ).all(id, id, id).filter((t) => canSee(t, me.id));
@@ -831,13 +1312,13 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   }
 
   // ---------- Gruppen (Teams) ----------
-  if (parts[0] === "teams" && method === "GET") {
+  if (parts[0] === "teams" && parts.length === 1 && method === "GET") {
     return json({
       teams: q.allTeams.all().map((t) => ({ ...t, members: q.teamMembers.all(t.id) })),
     });
   }
 
-  if (parts[0] === "teams" && method === "POST") {
+  if (parts[0] === "teams" && parts.length === 1 && method === "POST") {
     if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
     const b = await body(req);
     const name = str(b.name).trim();
@@ -854,6 +1335,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   if (parts[0] === "teams" && parts[1] && parts[2] === "members" && method === "POST") {
     const teamId = num(parts[1]);
     if (!teamId) return json({ error: "Ungültige ID." }, 400);
+    const team = db.query<{ id: number }, [number]>("SELECT id FROM teams WHERE id = ?").get(teamId);
+    if (!team) return json({ error: "Gruppe nicht gefunden." }, 404);
     const isLead = db.query<{ is_lead: number }, [number, number]>(
       "SELECT is_lead FROM team_members WHERE team_id = ? AND member_id = ?",
     ).get(teamId, me.id);
@@ -861,15 +1344,36 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const b = await body(req);
     const memberId = num(b.member_id);
     if (!memberId) return json({ error: "Mitglied fehlt." }, 400);
-    db.query("INSERT OR IGNORE INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, ?)")
-      .run(teamId, memberId, b.is_lead === true ? 1 : 0);
+    const member = q.memberById.get(memberId);
+    if (!member || member.active === 0) return json({ error: "Mitglied nicht gefunden." }, 404);
+    const leadFlag = typeof b.is_lead === "boolean" ? b.is_lead : undefined;
+    if (leadFlag !== undefined && !isOwner(me.id)) {
+      return json({ error: "Nur Owner dürfen Teamleitungen bestimmen." }, 403);
+    }
+    if (leadFlag === undefined) {
+      db.query("INSERT OR IGNORE INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 0)")
+        .run(teamId, memberId);
+    } else {
+      db.query(`INSERT INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, ?)
+        ON CONFLICT(team_id, member_id) DO UPDATE SET is_lead = excluded.is_lead`)
+        .run(teamId, memberId, leadFlag ? 1 : 0);
+    }
+    const teamName = db.query<{ name: string }, [number]>("SELECT name FROM teams WHERE id = ?").get(teamId)?.name ?? "";
+    logMemberEvent(me.id, memberId, leadFlag === true ? "lead_on" : leadFlag === false ? "lead_off" : "team_add", { team: teamName });
     return json({ ok: true }, 201);
   }
 
   if (parts[0] === "teams" && parts[1] && parts[2] === "members" && parts[3] && method === "DELETE") {
-    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
-    db.query("DELETE FROM team_members WHERE team_id = ? AND member_id = ?")
-      .run(num(parts[1]) ?? 0, num(parts[3]) ?? 0);
+    const teamId = num(parts[1]) ?? 0;
+    const isLead = db.query<{ is_lead: number }, [number, number]>(
+      "SELECT is_lead FROM team_members WHERE team_id = ? AND member_id = ?",
+    ).get(teamId, me.id);
+    if (!isOwner(me.id) && !isLead?.is_lead) return json({ error: "Nur Owner oder Teamleitung." }, 403);
+    const removedMember = num(parts[3]) ?? 0;
+    const teamName = db.query<{ name: string }, [number]>("SELECT name FROM teams WHERE id = ?").get(teamId)?.name ?? "";
+    const res = db.query("DELETE FROM team_members WHERE team_id = ? AND member_id = ?")
+      .run(teamId, removedMember);
+    if (res.changes > 0) logMemberEvent(me.id, removedMember, "team_remove", { team: teamName });
     return json({ ok: true });
   }
 
@@ -902,14 +1406,26 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const id = num(parts[1]);
     if (!id) return json({ error: "Ungültige ID." }, 400);
     const meeting = db.query(`
-      SELECT mt.id, mt.title, mt.starts_at, mt.notes, m.display_name AS creator
+      SELECT mt.id, mt.title, mt.starts_at, mt.notes, mt.decision, mt.created_by, m.display_name AS creator
       FROM meetings mt JOIN members m ON m.id = mt.created_by WHERE mt.id = ?`).get(id);
     if (!meeting) return json({ error: "Besprechung nicht gefunden." }, 404);
     const attendance = db.query(`
       SELECT a.member_id, a.status, m.display_name
       FROM meeting_attendance a JOIN members m ON m.id = a.member_id
       WHERE a.meeting_id = ? ORDER BY m.display_name`).all(id);
-    return json({ meeting, attendance });
+    return json({ meeting, attendance, items: meetingItems(id) });
+  }
+
+  if (parts[0] === "meetings" && parts[1] && parts.length === 2 && method === "DELETE") {
+    const id = num(parts[1]);
+    if (!id) return json({ error: "Ungültige ID." }, 400);
+    try {
+      deleteMeeting(id, me.id);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    return json({ ok: true });
   }
 
   if (parts[0] === "meetings" && parts[1] && parts[2] === "attendance" && method === "POST") {
@@ -952,6 +1468,200 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         .run(meetingId, memberId);
     }
     return json({ ok: true, added: ids.length });
+  }
+
+  // ---------- Benachrichtigungen ----------
+  if (parts[0] === "notifications" && parts.length === 1 && method === "GET") {
+    const limit = num(new URL(req.url).searchParams.get("limit") ?? undefined) ?? 30;
+    return json({
+      notifications: listNotifications(me.id, limit),
+      unread: unreadCount(me.id),
+      settings: notificationSettings(me.id),
+      bot_ready: botReady(),
+    });
+  }
+
+  if (parts[0] === "notifications" && parts[1] === "read" && method === "POST") {
+    const b = await body(req);
+    const ids = Array.isArray(b.ids) ? b.ids.map((v) => num(v)).filter((v): v is number => !!v) : undefined;
+    markRead(me.id, ids);
+    return json({ unread: unreadCount(me.id) });
+  }
+
+  if (parts[0] === "notifications" && parts[1] === "settings" && method === "POST") {
+    const b = await body(req);
+    const settings = setNotificationSettings(me.id, {
+      panel: typeof b.panel === "boolean" ? b.panel : undefined,
+      discord: typeof b.discord === "boolean" ? b.discord : undefined,
+    });
+    return json({ settings, bot_ready: botReady() });
+  }
+
+  // ---------- Anhänge herunterladen ----------
+  if (parts[0] === "attachments" && parts.length === 3 && method === "GET") {
+    const taskId = num(parts[1]);
+    const attachmentId = num(parts[2]);
+    if (!taskId || !attachmentId) return json({ error: "Ungültige ID." }, 400);
+    try {
+      const file = attachmentFile(taskId, attachmentId, me.id);
+      const data = await Bun.file(file.path).arrayBuffer();
+      const asciiName = file.name.replace(/[^\x20-\x7e]/g, "_").replace(/[\"\\]/g, "_");
+      return new Response(data, {
+        headers: {
+          "content-type": file.mime,
+          "content-disposition": `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          "cache-control": "private, no-store",
+        },
+      });
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+  }
+
+  // ---------- Besprechungs-Agenda ----------
+  if (parts[0] === "meetings" && parts[1] && parts[2] === "items" && parts.length === 3 && method === "POST") {
+    const meetingId = num(parts[1]);
+    if (!meetingId) return json({ error: "Ungültige ID." }, 400);
+    const b = await body(req);
+    try {
+      addMeetingItem(meetingId, me.id, str(b.title), str(b.at_time));
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    return json({ items: meetingItems(meetingId) }, 201);
+  }
+
+  if (parts[0] === "meetings" && parts[1] && parts[2] === "items" && parts[3] && parts[4] === "task" && method === "POST") {
+    const meetingId = num(parts[1]);
+    const itemId = num(parts[3]);
+    if (!meetingId || !itemId) return json({ error: "Ungültige ID." }, 400);
+    try {
+      const taskId = taskFromMeetingItem(meetingId, me.id, itemId);
+      return json({ task_id: taskId, items: meetingItems(meetingId) }, 201);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+  }
+
+  if (parts[0] === "meetings" && parts[1] && parts[2] === "items" && parts[3] && method === "POST") {
+    const meetingId = num(parts[1]);
+    const itemId = num(parts[3]);
+    if (!meetingId || !itemId) return json({ error: "Ungültige ID." }, 400);
+    const b = await body(req);
+    try {
+      setMeetingItemDone(meetingId, me.id, itemId, b.done === true);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    return json({ items: meetingItems(meetingId) });
+  }
+
+  if (parts[0] === "meetings" && parts[1] && parts[2] === "items" && parts[3] && method === "DELETE") {
+    const meetingId = num(parts[1]);
+    const itemId = num(parts[3]);
+    if (!meetingId || !itemId) return json({ error: "Ungültige ID." }, 400);
+    try {
+      deleteMeetingItem(meetingId, me.id, itemId);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    return json({ items: meetingItems(meetingId) });
+  }
+
+  if (parts[0] === "meetings" && parts[1] && parts[2] === "decision" && method === "POST") {
+    const meetingId = num(parts[1]);
+    if (!meetingId) return json({ error: "Ungültige ID." }, 400);
+    const b = await body(req);
+    try {
+      setMeetingDecision(meetingId, me.id, str(b.decision));
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    return json({ ok: true });
+  }
+
+  // ---------- Admin: Daten und Discord-Rollen ----------
+  if (parts[0] === "admin" && parts[1] === "data" && parts.length === 2 && method === "GET") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    const dbFile = join(process.env.DATA_DIR || "./data", "panel.db");
+    let dbSize = 0;
+    try {
+      dbSize = statSync(dbFile).size;
+    } catch {
+      dbSize = 0;
+    }
+    return json({ backups: listBackups(), uploads: uploadStats(), db_size: dbSize });
+  }
+
+  if (parts[0] === "admin" && parts[1] === "data" && parts[2] === "backup" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    const path = backupDatabase();
+    if (!path) return json({ error: "Backup fehlgeschlagen – die Datenbankdatei ist nicht lesbar." }, 500);
+    return json({ backups: listBackups() }, 201);
+  }
+
+  if (parts[0] === "admin" && parts[1] === "data" && parts[2] === "backups" && parts[3] && method === "GET") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    const path = backupPath(parts.slice(3).join("/"));
+    if (!path) return json({ error: "Backup nicht gefunden." }, 404);
+    const data = await Bun.file(path).arrayBuffer();
+    return new Response(data, {
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": `attachment; filename="${parts[3]}"`,
+        "cache-control": "private, no-store",
+      },
+    });
+  }
+
+  if (parts[0] === "admin" && parts[1] === "roles" && parts.length === 2 && method === "GET") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    return json({
+      mappings: roleMappings(),
+      bot_ready: botReady(),
+      teams: q.allTeams.all(),
+    });
+  }
+
+  if (parts[0] === "admin" && parts[1] === "roles" && parts.length === 2 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    const b = await body(req);
+    const roleId = str(b.role_id).trim();
+    const teamId = num(b.team_id);
+    if (!/^\d{5,25}$/.test(roleId)) return json({ error: "Rollen-ID ist eine lange Zahl aus Discord." }, 400);
+    if (!teamId || !q.allTeams.all().some((t) => t.id === teamId)) {
+      return json({ error: "Gruppe nicht gefunden." }, 400);
+    }
+    setRoleMapping(roleId, teamId);
+    return json({ mappings: roleMappings() }, 201);
+  }
+
+  if (parts[0] === "admin" && parts[1] === "roles" && parts[2] && method === "DELETE") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    removeRoleMapping(parts[2]);
+    return json({ mappings: roleMappings() });
+  }
+
+  if (parts[0] === "admin" && parts[1] === "roles" && parts[2] === "sync" && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
+    if (!botReady()) return json({ error: "Dafür fehlt DISCORD_BOT_TOKEN (Bot im Discord Developer Portal anlegen und einladen)." }, 400);
+    const config = discordConfig();
+    const results: { member: string; added: string[]; removed: string[] }[] = [];
+    for (const member of q.allMembers.all()) {
+      const row = q.memberById.get(member.id);
+      if (!row?.discord_id) continue;
+      const roles = await guildMemberRoles(config.guildId, row.discord_id);
+      if (!roles) continue;
+      const result = applyRoleSync(member.id, roles);
+      results.push({ member: member.display_name, ...result });
+    }
+    return json({ results, mappings: roleMappings() });
   }
 
   return json({ error: "Unbekannter Endpunkt." }, 404);

@@ -214,3 +214,202 @@ CREATE TABLE IF NOT EXISTS questions (
 );
 CREATE INDEX IF NOT EXISTS idx_questions_created ON questions(id DESC);
 `);
+
+// ---------- v0.8: Benachrichtigungen, Ziele, Wiederholung, Anhänge, Agenda ----------
+
+// Eigene Benachrichtigungen: eine Zeile pro Person, gelesen oder nicht.
+db.exec(`
+CREATE TABLE IF NOT EXISTS notifications (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  member_id  INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  task_id    INTEGER REFERENCES tasks(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL DEFAULT 'info',
+  title      TEXT NOT NULL,
+  body       TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  read_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_member ON notifications(member_id, read_at);
+
+-- Ziele einer Aufgabe: mehrere Personen und Gruppen gleichzeitig.
+-- member_id und team_id sind genau dann gesetzt, wenn die Zeile den Typ meint.
+CREATE TABLE IF NOT EXISTS task_targets (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id   INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  member_id INTEGER REFERENCES members(id) ON DELETE CASCADE,
+  team_id   INTEGER REFERENCES teams(id) ON DELETE CASCADE,
+  CHECK ((member_id IS NOT NULL) <> (team_id IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_targets_member
+  ON task_targets(task_id, member_id) WHERE member_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_targets_team
+  ON task_targets(task_id, team_id) WHERE team_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_task_targets_task ON task_targets(task_id);
+
+-- Anhänge: Links und hochgeladene Dateien. Dateien liegen unter data/uploads/.
+CREATE TABLE IF NOT EXISTS task_attachments (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('link','file')),
+  label      TEXT NOT NULL DEFAULT '',
+  url        TEXT NOT NULL DEFAULT '',
+  path       TEXT NOT NULL DEFAULT '',
+  size       INTEGER NOT NULL DEFAULT 0,
+  mime       TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_task_attachments_task ON task_attachments(task_id);
+
+-- Besprechungs-Agenda: Punkte mit Position, optional Uhrzeit und Aufgabe.
+CREATE TABLE IF NOT EXISTS meeting_items (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  meeting_id INTEGER NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+  title      TEXT NOT NULL,
+  at_time    TEXT NOT NULL DEFAULT '',
+  done       INTEGER NOT NULL DEFAULT 0,
+  position   INTEGER NOT NULL DEFAULT 0,
+  task_id    INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_meeting_items_meeting ON meeting_items(meeting_id, position, id);
+
+-- Discord-Rollen auf Panel-Gruppen abbilden (Rollen-Sync beim Login).
+CREATE TABLE IF NOT EXISTS discord_role_teams (
+  role_id TEXT PRIMARY KEY,
+  team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE
+);
+`);
+
+// Spalten nachrüsten: Wiederholung, Beschluss, Benachrichtigungs-Schalter, Discord-Rollen.
+const extraTaskColumns = db.query<{ name: string }, []>("PRAGMA table_info(tasks)").all();
+if (!extraTaskColumns.some((c) => c.name === "repeat_rule")) {
+  db.exec("ALTER TABLE tasks ADD COLUMN repeat_rule TEXT");
+}
+if (!extraTaskColumns.some((c) => c.name === "repeat_parent")) {
+  db.exec("ALTER TABLE tasks ADD COLUMN repeat_parent INTEGER");
+}
+
+const extraMeetingColumns = db.query<{ name: string }, []>("PRAGMA table_info(meetings)").all();
+if (!extraMeetingColumns.some((c) => c.name === "decision")) {
+  db.exec("ALTER TABLE meetings ADD COLUMN decision TEXT NOT NULL DEFAULT ''");
+}
+
+const extraMemberColumns = db.query<{ name: string }, []>("PRAGMA table_info(members)").all();
+if (!extraMemberColumns.some((c) => c.name === "notify_panel")) {
+  db.exec("ALTER TABLE members ADD COLUMN notify_panel INTEGER NOT NULL DEFAULT 1");
+}
+if (!extraMemberColumns.some((c) => c.name === "notify_discord")) {
+  db.exec("ALTER TABLE members ADD COLUMN notify_discord INTEGER NOT NULL DEFAULT 1");
+}
+if (!extraMemberColumns.some((c) => c.name === "discord_roles")) {
+  db.exec("ALTER TABLE members ADD COLUMN discord_roles TEXT NOT NULL DEFAULT ''");
+}
+// Sprache pro Person; NULL heißt: beim nächsten Login die Browsersprache nehmen.
+if (!extraMemberColumns.some((c) => c.name === "language")) {
+  db.exec("ALTER TABLE members ADD COLUMN language TEXT");
+}
+
+// Altbestand: jedes vorhandene Einzelziel wird zu genau einem Ziel in task_targets.
+db.exec(`
+  INSERT INTO task_targets (task_id, member_id, team_id)
+  SELECT t.id, t.assignee_id, NULL FROM tasks t
+  WHERE t.assignee_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM task_targets x WHERE x.task_id = t.id);
+
+  INSERT INTO task_targets (task_id, member_id, team_id)
+  SELECT t.id, NULL, t.team_id FROM tasks t
+  WHERE t.team_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM task_targets x WHERE x.task_id = t.id);
+`);
+
+// ---------- Rollen und Entfernen ----------
+// „Owner“ ist eine Rolle am Konto, keine Sondergruppe. Der Altbestand (Leitung
+// der Gruppe „Owner“) wird beim ersten Start übernommen; danach fällt die Gruppe
+// weg. Das läuft nach dem Ziel-Backfill, damit auch alte Team-Ziele bekannt sind.
+if (!extraMemberColumns.some((c) => c.name === "role")) {
+  db.exec("ALTER TABLE members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'");
+  db.exec(`
+    -- Aufgaben, die nur an der alten Owner-Gruppe hingen, gehören zurück in den
+    -- Eingang. Aufgaben mit weiteren Zielen bleiben beim restlichen Ziel.
+    CREATE TEMP TABLE legacy_owner_tasks AS
+      SELECT DISTINCT task_id AS id FROM task_targets
+      WHERE team_id = (SELECT id FROM teams WHERE name = 'Owner');
+
+    UPDATE tasks SET status = 'waiting', assignee_id = NULL, team_id = NULL, personal = 0
+    WHERE status IN ('assigned', 'in_progress')
+      AND id IN (SELECT id FROM legacy_owner_tasks)
+      AND NOT EXISTS (
+        SELECT 1 FROM task_targets x
+        WHERE x.task_id = tasks.id
+          AND (x.member_id IS NOT NULL
+            OR (x.team_id IS NOT NULL AND x.team_id != (SELECT id FROM teams WHERE name = 'Owner')))
+      );
+    DELETE FROM task_targets WHERE team_id = (SELECT id FROM teams WHERE name = 'Owner');
+    -- Bei mehreren Zielen zeigen die alten Spalten wieder auf das verbliebene Ziel.
+    UPDATE tasks SET
+      assignee_id = (SELECT member_id FROM task_targets
+        WHERE task_id = tasks.id AND member_id IS NOT NULL ORDER BY id LIMIT 1),
+      team_id = (SELECT team_id FROM task_targets
+        WHERE task_id = tasks.id AND team_id IS NOT NULL ORDER BY id LIMIT 1)
+    WHERE id IN (SELECT id FROM legacy_owner_tasks);
+    DROP TABLE legacy_owner_tasks;
+
+    UPDATE members SET role = 'owner'
+    WHERE id IN (
+      SELECT tm.member_id FROM team_members tm
+      JOIN teams t ON t.id = tm.team_id
+      WHERE t.name = 'Owner' AND tm.is_lead = 1
+    );
+    -- Sicherheitsnetz: Gab es eine Owner-Gruppe ohne Leitungsflag, übernimmt ihr
+    -- erstes Mitglied. Danach das erste Konto, damit niemand ohne Rechte dasteht.
+    UPDATE members SET role = 'owner'
+    WHERE NOT EXISTS (SELECT 1 FROM members WHERE role = 'owner')
+      AND id = (
+        SELECT tm.member_id FROM team_members tm
+        JOIN teams t ON t.id = tm.team_id
+        WHERE t.name = 'Owner' ORDER BY tm.is_lead DESC, tm.member_id LIMIT 1
+      );
+    UPDATE members SET role = 'owner'
+    WHERE NOT EXISTS (SELECT 1 FROM members WHERE role = 'owner')
+      AND id = (SELECT id FROM members ORDER BY id LIMIT 1);
+    DELETE FROM teams WHERE name = 'Owner';
+  `);
+}
+// Entfernte Konten: active = 0 sperrt den Zugang, ohne Verlauf zu löschen.
+if (!extraMemberColumns.some((c) => c.name === "active")) {
+  db.exec("ALTER TABLE members ADD COLUMN active INTEGER NOT NULL DEFAULT 1");
+}
+
+// ---------- Einladungen, Passwort-Reset und Mitglieder-Verlauf ----------
+// Ein Einladungslink legt noch kein Konto an – erst beim Setzen des Passworts.
+// Ein Reset-Link gehört zu genau einem Konto und verfällt nach Benutzung.
+db.exec(`
+CREATE TABLE IF NOT EXISTS invites (
+  token        TEXT PRIMARY KEY,
+  kind         TEXT NOT NULL CHECK (kind IN ('invite','reset')),
+  member_id    INTEGER REFERENCES members(id) ON DELETE CASCADE,
+  username     TEXT NOT NULL DEFAULT '',
+  display_name TEXT NOT NULL DEFAULT '',
+  role         TEXT NOT NULL DEFAULT 'member',
+  team_id      INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+  created_by   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at   TEXT NOT NULL,
+  used_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_invites_member ON invites(member_id);
+
+-- Mitglieder-Verlauf: wer hat wen angelegt, befördert, entfernt, verschoben.
+CREATE TABLE IF NOT EXISTS member_events (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  actor_id   INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+  target_id  INTEGER REFERENCES members(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL,
+  detail     TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_member_events_created ON member_events(id DESC);
+
+DELETE FROM invites WHERE expires_at < datetime('now', '-30 days');
+`);

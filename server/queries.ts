@@ -7,6 +7,9 @@ export type Member = {
   password?: string;
   discord_id?: string | null;
   joined_at: string;
+  language?: string | null;
+  role?: string;
+  active?: number;
 };
 
 export type Team = {
@@ -37,9 +40,10 @@ export type Task = {
 
 export const q = {
   memberByUsername: db.query<Member, [string]>("SELECT * FROM members WHERE username = ?"),
-  memberById: db.query<Member, [number]>("SELECT id, username, display_name, joined_at, discord_id FROM members WHERE id = ?"),
-  memberByDiscordId: db.query<Member, [string]>("SELECT id, username, display_name, joined_at, discord_id FROM members WHERE discord_id = ?"),
-  allMembers: db.query<Member, []>("SELECT id, username, display_name, joined_at FROM members ORDER BY display_name"),
+  memberById: db.query<Member, [number]>("SELECT id, username, display_name, joined_at, discord_id, language, role, active FROM members WHERE id = ?"),
+  memberByDiscordId: db.query<Member, [string]>("SELECT id, username, display_name, joined_at, discord_id, language, role, active FROM members WHERE discord_id = ?"),
+  allMembers: db.query<Member, []>("SELECT id, username, display_name, joined_at, role FROM members WHERE active = 1 ORDER BY display_name"),
+  allMembersWithInactive: db.query<Member, []>("SELECT id, username, display_name, joined_at, role, active FROM members ORDER BY active DESC, display_name"),
 
   memberTeams: db.query<Team, [number]>(`
     SELECT t.id, t.name, t.color, t.description, tm.is_lead
@@ -50,41 +54,43 @@ export const q = {
   teamMembers: db.query<Member & { is_lead: number }, [number]>(`
     SELECT m.id, m.username, m.display_name, m.joined_at, tm.is_lead
     FROM members m JOIN team_members tm ON tm.member_id = m.id
-    WHERE tm.team_id = ? ORDER BY tm.is_lead DESC, m.display_name`),
+    WHERE tm.team_id = ? AND m.active = 1 ORDER BY tm.is_lead DESC, m.display_name`),
 };
 
-/** Macht ein Mitglied zum Owner (legt die Owner-Gruppe an, falls sie fehlt). */
+/**
+ * Macht ein Mitglied zum Owner. Die Rolle hängt am Konto, nicht an einer Gruppe.
+ * Ein entferntes Konto wird dabei bewusst nicht wieder aktiviert – dafür gibt
+ * es den ausdrücklichen Wiederherstellen-Schritt.
+ */
 export function ensureOwner(memberId: number) {
-  let team = db.query<{ id: number }, []>("SELECT id FROM teams WHERE name = 'Owner'").get();
-  if (!team) {
-    const created = db.query(
-      "INSERT INTO teams (name, color, description) VALUES ('Owner', '#f59e0b', 'Teamleitung und Entscheidungen')",
-    ).run();
-    team = { id: Number(created.lastInsertRowid) };
-  }
-  db.query(`
-    INSERT INTO team_members (team_id, member_id, is_lead) VALUES (?, ?, 1)
-    ON CONFLICT(team_id, member_id) DO UPDATE SET is_lead = 1
-  `).run(team.id, memberId);
+  db.query("UPDATE members SET role = 'owner' WHERE id = ?").run(memberId);
 }
 
-/** Owner = Mitglied der Gruppe "Owner" mit Leitungsflag. Teamleitung allein reicht nicht. */
+/** Owner ist eine Rolle am Konto; Teamleitung einer Gruppe gibt keine Owner-Rechte. */
 export function isOwner(memberId: number): boolean {
-  const row = db.query<{ n: number }, [number]>(
-    `SELECT COUNT(*) AS n FROM team_members tm JOIN teams t ON t.id = tm.team_id
-     WHERE tm.member_id = ? AND t.name = 'Owner' AND tm.is_lead = 1`,
-  ).get(memberId);
-  return !!row && row.n > 0;
+  return db.query<{ role: string }, [number]>(
+    "SELECT role FROM members WHERE id = ? AND active = 1",
+  ).get(memberId)?.role === "owner";
 }
 
 export function hasLinkedOwner(): boolean {
-  const row = db.query<{ n: number }, []>(`
-    SELECT COUNT(*) AS n FROM team_members tm
-    JOIN teams t ON t.id = tm.team_id
-    JOIN members m ON m.id = tm.member_id
-    WHERE t.name = 'Owner' AND tm.is_lead = 1 AND m.discord_id IS NOT NULL
-  `).get();
+  const row = db.query<{ n: number }, []>(
+    "SELECT COUNT(*) AS n FROM members WHERE role = 'owner' AND active = 1 AND discord_id IS NOT NULL",
+  ).get();
   return !!row && row.n > 0;
+}
+
+/** Alle aktiven Owner – für die Warteliste und Hinweise. */
+export function ownerIds(): number[] {
+  return db.query<{ id: number }, []>(
+    "SELECT id FROM members WHERE role = 'owner' AND active = 1",
+  ).all().map((row) => row.id);
+}
+
+export function activeOwnerCount(): number {
+  return db.query<{ n: number }, []>(
+    "SELECT COUNT(*) AS n FROM members WHERE role = 'owner' AND active = 1",
+  ).get()?.n ?? 0;
 }
 
 export function memberTeamIds(memberId: number): number[] {
@@ -101,4 +107,11 @@ export function logEvent(taskId: number, authorId: number, kind: string, detail 
   db.query("INSERT INTO events (task_id, author_id, kind, detail) VALUES (?, ?, ?, ?)")
     .run(taskId, authorId, kind, detail);
   touchTask(taskId);
+}
+
+/** Verlauf der Mitgliederverwaltung – strukturiert, damit die Oberfläche übersetzen kann. */
+export function logMemberEvent(actorId: number, targetId: number | null, kind: string, detail: unknown = {}) {
+  const text = typeof detail === "string" ? detail : JSON.stringify(detail);
+  db.query("INSERT INTO member_events (actor_id, target_id, kind, detail) VALUES (?, ?, ?, ?)")
+    .run(actorId, targetId, kind, text);
 }
