@@ -4,7 +4,7 @@ import {
   hashPassword, verifyPassword, oauthStateCookie, clearOAuthStateCookie, parseCookies,
 } from "./auth.ts";
 import { activeOwnerCount, isOwner, memberTeamIds, q, logEvent, logMemberEvent, ensureOwner, type Task } from "./queries.ts";
-import { normalizePublicUrl, panelName, publicUrl, setSetting, setupNeeded } from "./settings.ts";
+import { isIpv4, normalizePublicUrl, panelName, publicUrl, setSetting, setupNeeded, splitHost } from "./settings.ts";
 import { createLabel, deleteLabel, listLabels, updateLabel } from "./labels.ts";
 import {
   authorizeUrl, createOAuthState, discordConfig, DiscordError, exchangeCode, fetchDiscordGuilds,
@@ -89,6 +89,20 @@ function requestOrigin(req: Request): string {
   const safeProto = proto === "https" || proto === "http" ? proto : "https";
   return `${safeProto}://${host}`;
 }
+
+/**
+ * Wohin soll eine Domain zeigen? Tunnel-Kennung aus der Umgebung, sonst der
+ * Server-Name oder die IP aus dem Request – und der Port, auf dem das Panel hört.
+ */
+function domainTarget(req: Request): { port: number; target: string; source: string } {
+const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
+const tunnel = (process.env.CLOUDFLARE_TUNNEL_ID || "").trim();
+if (tunnel) return { port, target: `${tunnel}.cfargotunnel.com`, source: "tunnel" };
+const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || new URL(req.url).host)
+  .split(",")[0].trim().replace(/:\d+$/, "");
+return { port, target: host, source: isIpv4(host) ? "ip" : "host" };
+}
+
 
 /** Öffentlicher Callback, den der Owner im Discord Developer Portal einträgt. */
 function suggestedRedirect(req: Request): string {
@@ -561,6 +575,48 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     if ("panel_name" in b) setSetting("panel_name", name);
     if ("public_url" in b) setSetting("public_url", publicAddress);
     return json({ panel_name: name, public_url: publicAddress });
+  }
+
+  // ---------- Domain verbinden: CNAME-Anleitung für Cloudflare ----------
+  // Das Panel erklärt, welchen DNS-Eintrag seine Adresse braucht. Es ändert
+  // nichts bei Cloudflare – nur der Name, den man dort einträgt.
+  if (parts[0] === "settings" && parts[1] === "domain" && parts.length === 2 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen die Adresse prüfen." }, 403);
+    if (!(req.headers.get("content-type") || "").includes("application/json")) {
+      return json({ error: "Bitte über das Panel senden." }, 415);
+    }
+    const b = await body(req);
+    let address: string;
+    try {
+      address = normalizePublicUrl(b.public_url);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+    if (!address) return json({ error: "Bitte zuerst eine Adresse eintragen, z. B. team.example.de." }, 400);
+    const host = new URL(address).hostname;
+    const { base, sub } = splitHost(host);
+    const { port, target, source } = domainTarget(req);
+    const viaTunnel = source === "tunnel";
+    return json({
+      host,
+      zone: base,
+      // Der Name, der in Cloudflare als „Name“ steht (team). Bei der Zone selbst: @
+      record_name: sub || "@",
+      target,
+      port,
+      source,
+      // CNAME-Ziel: Tunnel-Adresse oder der Server-Name. Bei einer IP gibt es keinen CNAME.
+      cname_target: viaTunnel ? target : (isIpv4(target) ? null : target),
+      steps: [
+        `Cloudflare → DNS → Add record: Typ ${viaTunnel || !isIpv4(target) ? "CNAME" : "A"}, Name „${sub || "@"}“, ${viaTunnel || !isIpv4(target) ? `Ziel „${target}“` : `Inhalt „${target}“`}, Proxy an (orange Wolke).`,
+        viaTunnel
+          ? `Im Tunnel unter Public Hostname „${host}“ auf http://127.0.0.1:${port} zeigen.`
+          : `Ohne Tunnel kommt die Adresse an Port 443 deiner IP an. Läuft das Panel nicht auf 443, lege in Cloudflare → Rules → Origin Rules eine Regel an: Hostname „${host}“, Zielport ${port}.`,
+        `SSL/TLS → Full (strict) und Always Use HTTPS einschalten – dann ist die Seite immer https.`,
+        `Öffentliche Adresse speichern. Einladungs- und Passwort-Links nutzen dann https://${host}.`,
+      ],
+    });
   }
 
   // ---------- Übersicht ----------
