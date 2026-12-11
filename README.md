@@ -151,6 +151,10 @@ Portal anlegen, unter **Bot → Privileged Gateway Intents** die **Server Member
 aktivieren und ihn mit `bot`-Scope auf den Server einladen. Ohne Token läuft alles andere
 normal weiter; Discord-Hinweise werden dann einfach nicht zugestellt.
 
+DMs gehen als **Embed** raus: Titel, Text, ein Farbstreifen nach Art des Hinweises und – bei
+Aufgaben – ein Link, der die Aufgabe im Panel öffnet. Erwähnungen (`@`) im Aufgabentext lösen
+keinen Ping aus.
+
 Ob die DMs wirklich ankommen, prüft **Admin → Discord-Bot → „Test-DM an mich“**. Der Knopf
 schickt eine Nachricht an das eigene verknüpfte Konto und nennt den Grund von Discord, wenn es
 nicht geht (z. B. `401` = Token ungültig, `403` = Person erlaubt keine DMs von Server-Mitgliedern).

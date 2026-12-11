@@ -2,6 +2,7 @@ import { db } from "./db.ts";
 import { isOwner, memberTeamIds, ownerIds, q } from "./queries.ts";
 import type { Task } from "./queries.ts";
 import { sendDiscordDM } from "./discord-bot.ts";
+import { publicUrl } from "./settings.ts";
 
 export type Notification = {
   id: number;
@@ -23,7 +24,9 @@ export type NotifyInput = {
   actorId?: number;
 };
 
-const DISCORD_QUEUE: { discordId: string; text: string }[] = [];
+type DiscordJob = { discordId: string; title: string; body: string; kind: string; taskId: number | null };
+
+const DISCORD_QUEUE: DiscordJob[] = [];
 let draining = false;
 
 /**
@@ -53,7 +56,13 @@ export function notify(input: NotifyInput): number {
       created += 1;
     }
     if (row.notify_discord && row.discord_id) {
-      DISCORD_QUEUE.push({ discordId: row.discord_id, text: `${input.title}\n${body}`.trim() });
+      DISCORD_QUEUE.push({
+        discordId: row.discord_id,
+        title: input.title,
+        body,
+        kind,
+        taskId: input.taskId ?? null,
+      });
     }
   }
   void drainQueue();
@@ -67,7 +76,15 @@ async function drainQueue() {
     while (DISCORD_QUEUE.length) {
       const job = DISCORD_QUEUE.shift()!;
       try {
-        await sendDiscordDM(job.discordId, job.text);
+        // Link zur Aufgabe, wenn das Panel eine öffentliche Adresse kennt.
+        const base = publicUrl().replace(/\/+$/, "");
+        const url = base && job.taskId ? `${base}/aufgaben?task=${job.taskId}` : undefined;
+        await sendDiscordDM(job.discordId, {
+          title: job.title,
+          body: job.body,
+          kind: job.kind,
+          ...(url ? { url } : {}),
+        });
       } catch {
         // Nächster Versuch ist der nächste Hinweis; kein Retry-Sturm.
       }

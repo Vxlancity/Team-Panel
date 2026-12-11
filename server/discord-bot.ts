@@ -28,11 +28,36 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
 
 export type DmResult = { ok: boolean; status: number; error: string };
 
+/** Inhalt einer DM: Titel, Text, Art (Farbe) und optional ein Link ins Panel. */
+export type DmMessage = { title: string; body?: string; kind?: string; url?: string };
+
+/** Farbstreifen links: nach Art des Hinweises, Standard ist das Panel-Grün. */
+const KIND_COLORS: Record<string, number> = {
+  info: 0x4ade80,
+  waiting: 0xf59e0b,
+  assigned: 0x0ea5e9,
+  in_progress: 0x22c55e,
+  done: 0x22c55e,
+  rejected: 0xef4444,
+};
+
+/** Baut das Discord-Embed. Grenzen von Discord: Titel 256, Text 4096 Zeichen. */
+function embedFor(message: DmMessage) {
+  return {
+    title: message.title.slice(0, 256),
+    description: (message.body || "").slice(0, 4000) || undefined,
+    color: KIND_COLORS[message.kind || "info"] ?? KIND_COLORS.info,
+    timestamp: new Date().toISOString(),
+    footer: { text: "TeamPanel" },
+    ...(message.url ? { url: message.url } : {}),
+  };
+}
+
 /**
- * Direktnachricht mit Grund: Discord sagt, warum es nicht ging (401 = Token
- * ungültig, 403 = Person erlaubt keine DMs). Der Text hilft im Admin-Bereich.
+ * Direktnachricht als Embed, mit Grund bei Fehlern (401 = Token ungültig,
+ * 403 = Person erlaubt keine DMs). Der Text hilft im Admin-Bereich.
  */
-export async function sendDiscordDMDetailed(discordId: string, content: string): Promise<DmResult> {
+export async function sendDiscordDMDetailed(discordId: string, message: DmMessage): Promise<DmResult> {
   if (!botReady()) {
     return { ok: false, status: 0, error: "Es fehlt der Bot-Token oder die Server-ID." };
   }
@@ -45,12 +70,13 @@ export async function sendDiscordDMDetailed(discordId: string, content: string):
     if (!channel.ok) return { ok: false, status: channel.status, error: await discordError(channel) };
     const data = (await channel.json()) as { id?: string };
     if (!data.id) return { ok: false, status: channel.status, error: "Discord hat keinen DM-Kanal geschickt." };
-    const message = await api(`/channels/${data.id}/messages`, {
+    const sent = await api(`/channels/${data.id}/messages`, {
       method: "POST",
-      body: JSON.stringify({ content: content.slice(0, 1900) }),
+      // Keine Ping-Auslöser aus Aufgabentexten übernehmen.
+      body: JSON.stringify({ embeds: [embedFor(message)], allowed_mentions: { parse: [] } }),
     });
-    if (!message.ok) return { ok: false, status: message.status, error: await discordError(message) };
-    return { ok: true, status: message.status, error: "" };
+    if (!sent.ok) return { ok: false, status: sent.status, error: await discordError(sent) };
+    return { ok: true, status: sent.status, error: "" };
   } catch (err) {
     return { ok: false, status: 0, error: err instanceof Error ? err.message : "Unbekannter Fehler" };
   }
@@ -72,8 +98,8 @@ async function discordError(res: Response): Promise<string> {
 }
 
 /** Direktnachricht an ein Discord-Konto. Gibt false zurück, wenn es nicht ging. */
-export async function sendDiscordDM(discordId: string, content: string): Promise<boolean> {
-  const result = await sendDiscordDMDetailed(discordId, content);
+export async function sendDiscordDM(discordId: string, message: DmMessage): Promise<boolean> {
+  const result = await sendDiscordDMDetailed(discordId, message);
   if (!result.ok && result.status) {
     console.warn(`[discord] DM an ${discordId} fehlgeschlagen (${result.status}): ${result.error}`);
   }

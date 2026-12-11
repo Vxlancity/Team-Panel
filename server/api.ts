@@ -584,10 +584,13 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     if (!row?.discord_id) {
       return json({ error: "Dein Konto hat noch kein Discord. Verknüpfe es zuerst unter Einstellungen → Discord." }, 400);
     }
-    const result = await sendDiscordDMDetailed(
-      row.discord_id,
-      "Test vom TeamPanel: Wenn du diese Nachricht liest, klappen Discord-DMs.",
-    );
+    const panelBase = publicUrl().replace(/\/+$/, "");
+    const result = await sendDiscordDMDetailed(row.discord_id, {
+      title: "Test vom TeamPanel",
+      body: "Wenn du diese Nachricht liest, klappen Discord-DMs.",
+      kind: "info",
+      ...(panelBase ? { url: panelBase + "/" } : {}),
+    });
     if (!result.ok) {
       const code = result.status ? ` (${result.status})` : "";
       return json({ error: `Discord hat die DM abgelehnt${code}: ${result.error}` }, 400);
