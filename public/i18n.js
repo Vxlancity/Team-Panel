@@ -636,6 +636,22 @@ const EN = {
   "Mitglied angelegt.": "Member created.",
   "Panel-Name gespeichert.": "Panel name saved.",
   "1 Aufgabe": "1 task",
+  "Der Schlüssel ließ sich neben der Datenbank nicht ablegen – bitte Schreibrechte prüfen oder TEAMPANEL_SECRET setzen.":
+    "The key could not be written next to the database – check write permissions or set TEAMPANEL_SECRET.",
+  "Der Server konnte den Schlüssel nicht neben der Datenbank ablegen ({dir}). Bitte dort Schreibrechte prüfen oder TEAMPANEL_SECRET im Egg setzen.":
+    "The server could not write the key next to the database ({dir}). Check write permissions there or set TEAMPANEL_SECRET in the egg.",
+  "Bot-Token": "Bot token",
+  "Bot-Token speichern": "Save bot token",
+  "Token speichern": "Save token",
+  "Bot-Token einfügen": "Paste bot token",
+  "Neuen Token eintragen (leer lassen = unverändert)": "Enter a new token (leave empty to keep)",
+  "Bitte den Bot-Token eintragen.": "Enter the bot token.",
+  "Bot-Token gespeichert – der Bot ist verbunden.": "Bot token saved – the bot is connected.",
+  "Bot-Token gespeichert. Es fehlt noch die Server-ID.":
+    "Bot token saved. The server ID is still missing.",
+  "Gespeicherter Bot-Token gelöscht.": "Saved bot token deleted.",
+  "Im Panel gespeicherten Bot-Token löschen? Die Egg-Variable bleibt.":
+    "Delete the saved bot token? The egg variable stays.",
   "Domain verbinden": "Connect a domain",
   "Cloudflare-Eintrag zeigen": "Show Cloudflare record",
   "CNAME kopieren": "Copy CNAME",
