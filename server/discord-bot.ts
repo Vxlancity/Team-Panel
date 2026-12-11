@@ -1,13 +1,14 @@
 import { db } from "./db.ts";
-import { discordConfig } from "./discord.ts";
+import { botTokenSetting, discordConfig } from "./discord.ts";
 import { q } from "./queries.ts";
 
 /**
- * Discord-Zustellung über einen Bot. Ohne DISCORD_BOT_TOKEN bleibt das Panel
- * die einzige Anzeige; der Admin-Bereich nennt dann, was fehlt.
+ * Discord-Zustellung über einen Bot. Ohne Token bleibt das Panel die einzige
+ * Anzeige; der Admin-Bereich nennt dann, was fehlt. Der Token kommt aus der
+ * Egg-Variable DISCORD_BOT_TOKEN oder aus dem Admin-Bereich (verschlüsselt).
  */
 export function botToken(): string {
-  return (process.env.DISCORD_BOT_TOKEN || "").trim();
+  return botTokenSetting().value;
 }
 
 export function botReady(): boolean {
