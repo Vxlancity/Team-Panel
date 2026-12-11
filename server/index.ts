@@ -7,6 +7,7 @@ import { notFoundPageHtml } from "./not-found-page.ts";
 import { setupNeeded } from "./settings.ts";
 import { LOCAL_VERSION, maintenanceState, startAutoCheck } from "./update.ts";
 import { registerInstance } from "./instances.ts";
+import { assetsVersion, repairAssets } from "./assets.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 
@@ -55,7 +56,10 @@ function publicPage(name: string, builtin: () => string, status = 200): Response
 
 /** Schöne 404-Seite statt einer weißen SPA-Seite für jeden Tippfehler. */
 function notFoundPage(): Response {
-  return publicPage("404.html", notFoundPageHtml, 404);
+  const hint = !existsSync(join(PUBLIC_DIR, "app.js"))
+    ? "Die Datei public/app.js fehlt auf dem Server. Mit /version zeigt der Server, welche Version er hat."
+    : "";
+  return publicPage("404.html", () => notFoundPageHtml(hint), 404);
 }
 
 /** Einladung und Passwort-Reset: eigene, login-freie Seite mit Token in der URL. */
@@ -75,14 +79,28 @@ async function serveStatic(pathname: string): Promise<Response> {
     return new Response("Forbidden", { status: 403 });
   }
   if (existsSync(candidate) && statSync(candidate).isFile()) {
+    const type = rel.endsWith(".js") ? "application/javascript; charset=utf-8"
+      : rel.endsWith(".css") ? "text/css; charset=utf-8" : null;
     return new Response(Bun.file(candidate), {
       // Bei neuen Dateinamen sofort ausliefern, alte Assets aber zwischengespeichert lassen.
-      headers: { "cache-control": rel.startsWith("img/") ? "public, max-age=86400" : "no-cache" },
+      headers: {
+        "cache-control": rel.startsWith("img/") ? "public, max-age=86400" : "no-cache",
+        ...(type ? { "content-type": type } : {}),
+      },
     });
   }
   // Fehlende Assets (Bilder, Fonts, .js) bekommen kein HTML, sondern ein schlichtes 404.
+  // Die drei Dateien, ohne die die Oberfläche leer bleibt, nennen ihren Namen.
   if (pathname.includes(".") && !pathname.endsWith(".html")) {
-    return new Response("Not Found", { status: 404, headers: { "cache-control": "no-store" } });
+    const why = /\/(app|i18n)\.js$|\/styles\.css$/.test(pathname)
+      ? `Die Datei ${pathname} fehlt auf dem Server. Im Panel unter Admin → Panel-Update erneut installieren.`
+      : "";
+    return new Response(why, { status: 404, headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" } });
+  }
+  // Fehlt die Oberfläche selbst, erklärt die 404-Seite das – sonst ist die Seite nur leer.
+  if (!existsSync(join(PUBLIC_DIR, "app.js"))) {
+    return publicPage("404.html", () => notFoundPageHtml(
+      "Die Datei public/app.js fehlt auf dem Server – deshalb bleibt die Seite leer. Unter /version zeigt der Server, welche Version er hat."), 502);
   }
   if (!isAppRoute(pathname)) return notFoundPage();
   // SPA-Fallback: jede Unter-URL (z. B. /fragen, /ueber) liefert das Panel aus.
@@ -107,6 +125,12 @@ const server = Bun.serve({
       if (path.startsWith("/api")) {
         const res = await handleApi(req, path);
         return res;
+      }
+          if (path === "/version") {
+        return new Response(JSON.stringify({
+          version: LOCAL_VERSION,
+          assets: assetsVersion(PUBLIC_DIR) || "fehlt",
+        }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
       }
       if (path.startsWith("/health")) {
         return new Response(JSON.stringify({ ok: true }), {
@@ -149,6 +173,12 @@ if (maintenance.wasRunning) {
 console.log(`[team-panel] TeamPanel v${LOCAL_VERSION} listening on ${server.hostname}:${server.port}`);
 if (setupNeeded()) console.log("[team-panel] Ersteinrichtung offen: Panel im Browser öffnen und Name/Owner festlegen.");
 console.log("TeamPanel started");
+
+// Fehlt eine Oberflächen-Datei oder ist sie älter als das Panel, wird sie aus dem
+// GitHub-Archiv dieser Version geholt. Das läuft im Hintergrund, der Start wartet nicht.
+repairAssets(PUBLIC_DIR, (process.env.GITHUB_REPO || "Vxlancity/Team-Panel").trim(), LOCAL_VERSION)
+  .then((repaired) => { if (repaired.length) console.log("[assets] ersetzt:", repaired.join(", ")); })
+  .catch((err) => console.error("[assets] Reparatur fehlgeschlagen:", err));
 
 process.on("SIGINT", () => {
   console.log("TeamPanel stopping");
