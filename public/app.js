@@ -4315,13 +4315,16 @@ function discordSetupCard() {
   const input = (key, label, hint, attrs = {}) => {
     const control = el("input", { ...attrs, value: value(key), "aria-label": label });
     const source = sourceOf(key);
+    // Egg-Werte sind gesperrt, damit nicht versehentlich ein Panel-Wert gespeichert wird, der nie greift.
+    if (source === "env") control.readOnly = true;
     return el(
       "div",
       { class: "field", style: "margin:0" },
       el("label", {}, label),
       control,
       source === "env"
-        ? el("div", { class: "muted small" }, "Aus der Egg-Umgebung gesetzt – hat Vorrang vor dem Panel.")
+        ? el("div", { class: "muted small" },
+            "Aus der Egg-Umgebung gesetzt – hat Vorrang vor dem Panel. Eintrag gesperrt; nach Entfernen der Egg-Variable frei.")
         : hint ? el("div", { class: "muted small" }, hint) : null,
     );
   };
@@ -4494,13 +4497,14 @@ function botPreviewCard() {
           "Token ist gesetzt (" + (bot.source === "env" ? "Egg-Variable" : "verschlüsselt im Panel") + "). " +
             (ready ? "Der Bot ist verbunden." : "Es fehlt noch die Server-ID unter Discord-Anmeldung."))
       : null,
+    el("div", { class: "inline", style: "align-items:flex-end;gap:8px" },
+      el("div", { class: "field", style: "flex:1;min-width:220px;margin:0" }, tokenInput),
+      el("button", { class: "primary", "data-focus-key": "bot-ok", onclick: save }, "Token speichern"),
+      bot.source === "panel" ? el("button", { class: "ghost", onclick: reset }, "Löschen") : null),
     bot.source === "env"
-      ? el("div", { class: "muted small" },
-          "Die Egg-Variable DISCORD_BOT_TOKEN hat Vorrang – ein Wert hier wirkt erst, wenn sie weg ist.")
-      : el("div", { class: "inline", style: "align-items:flex-end;gap:8px" },
-          el("div", { class: "field", style: "flex:1;min-width:220px;margin:0" }, tokenInput),
-          el("button", { class: "primary", "data-focus-key": "bot-ok", onclick: save }, "Token speichern"),
-          bot.source === "panel" ? el("button", { class: "ghost", onclick: reset }, "Löschen") : null),
+      ? el("div", { class: "muted small", style: "margin-top:8px" },
+          "Hinweis: Die Egg-Variable DISCORD_BOT_TOKEN hat Vorrang. Der Token hier wird gespeichert, greift aber erst, wenn die Egg-Variable entfernt ist.")
+      : null,
     bot.set && bot.can_store === false
       ? el("div", { class: "muted small", style: "margin-top:8px" }, "Der Schlüssel ließ sich neben der Datenbank nicht ablegen – bitte Schreibrechte prüfen oder TEAMPANEL_SECRET setzen.")
       : null,
