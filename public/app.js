@@ -1,5 +1,9 @@
 import { LANGUAGES, getLang, setLang, initLang, localeTag, t, tFormat } from "./i18n.js";
 
+// Welche Oberfläche der Browser geladen hat. Der Server prüft das und tauscht
+// eine veraltete Datei beim nächsten Start aus (siehe server/assets.ts).
+const APP_VERSION = "0.9.6";
+
 // Vor dem ersten Render: gespeicherte Sprache oder Browsersprache.
 initLang();
 
