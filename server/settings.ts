@@ -1,4 +1,5 @@
 import { db } from "./db.ts";
+import { HttpError } from "./tasks.ts";
 
 /** Liest einen Wert aus der settings-Tabelle (null, wenn nicht gesetzt). */
 export function getSetting(key: string): string | null {
@@ -14,6 +15,46 @@ export function setSetting(key: string, value: string) {
     INSERT INTO settings (key, value) VALUES (?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
   `).run(key, value);
+}
+
+/**
+ * Öffentliche Adresse des Panels prüfen und auf https bringen. Ein fehlendes
+ * oder ein http:// wird zu https://, damit Links immer verschlüsselt sind.
+ * Host Pflicht, kein Pfad, keine Query, keine Raute, kein Endschrägstrich.
+ * Leer heißt: keine feste Adresse.
+ */
+export function normalizePublicUrl(input: unknown): string {
+  let value = typeof input === "string" ? input.trim() : "";
+  if (!value) return "";
+  if (value.length > 200) throw new HttpError(400, "Die öffentliche Adresse darf höchstens 200 Zeichen haben.");
+  if (/^http:\/\//i.test(value)) {
+    value = "https://" + value.slice(7);
+  } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    // Ohne Schema: https davorsetzen. Auch //host und /host werden angenommen.
+    value = "https://" + value.replace(/^\/+/, "");
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new HttpError(400, "Die öffentliche Adresse ist keine gültige URL.");
+  }
+  if (url.protocol !== "https:") {
+    throw new HttpError(400, "Die öffentliche Adresse muss mit https:// beginnen.");
+  }
+  if (!url.hostname || !url.hostname.includes(".")) {
+    throw new HttpError(400, "Die öffentliche Adresse braucht einen Rechnernamen, z. B. beispiel.domain.de.");
+  }
+  if (url.username || url.password) throw new HttpError(400, "Die öffentliche Adresse darf keine Zugangsdaten enthalten.");
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new HttpError(400, "Die öffentliche Adresse ist nur der Rechnername, z. B. https://beispiel.domain.de.");
+  }
+  return `${url.protocol}//${url.host}`;
+}
+
+/** Gespeicherte öffentliche Adresse (leer, wenn nicht gesetzt). */
+export function publicUrl(): string {
+  return getSetting("public_url") || "";
 }
 
 export function memberCount(): number {

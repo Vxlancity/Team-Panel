@@ -1474,8 +1474,12 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
 
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
+  /* Schmale Fenster: die Leiste oben bleibt stehen, der Titel scrollt mit.
+     Sonst schiebt sich der klebende Topbar über die Navigation. */
   .sidebar {
-    position: static;
+    position: sticky;
+    top: 0;
+    z-index: 30;
     width: 100%;
     flex: none;
     height: auto;
@@ -1500,7 +1504,7 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
   .who .avatar { width: 30px; height: 30px; border-radius: 7px; }
   .who-name, .who-role { display: none; }
   .who button { font-size: 10px; }
-  .topbar { padding: 10px 16px; min-height: 60px; }
+  .topbar { position: static; padding: 10px 16px; min-height: 60px; }
   .content { padding: 18px 16px 44px; }
   .live-chip { display: none; }
   .grid.cols-2 { grid-template-columns: minmax(0, 1fr); }
@@ -1715,6 +1719,62 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
 }
 
 .todos-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+/* Farbe aus dem Label-Katalog (--label-color), sonst Violett wie bisher. */
+.label-chip.colored {
+  color: var(--label-color);
+  border-color: color-mix(in srgb, var(--label-color) 40%, transparent);
+  background: color-mix(in srgb, var(--label-color) 14%, transparent);
+}
+.label-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.label-pick-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, .12));
+  border-left: 3px solid var(--label-color, var(--violet));
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color .15s var(--ease), background .15s var(--ease), color .15s var(--ease);
+}
+.label-pick-item.on {
+  border-color: var(--label-color);
+  color: var(--label-color);
+  background: color-mix(in srgb, var(--label-color) 14%, transparent);
+}
+.label-row {
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border, rgba(255, 255, 255, .08));
+}
+.label-row input[type="color"],
+.label-add input[type="color"] {
+  width: 46px;
+  height: 38px;
+  padding: 2px;
+  cursor: pointer;
+  border-radius: 8px;
+}
+.label-row input[type="color"] { width: 34px; height: 28px; }
+.label-add {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.label-add > input { flex: 1 1 160px; min-width: 120px; }
+.label-color-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  flex: 0 0 auto;
+}
 .todos-label { width: auto; min-width: 150px; max-width: 190px; padding-top: 8px; padding-bottom: 8px; }
 
 .checklist { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
@@ -2077,6 +2137,61 @@ a.ghost.small:hover { background: rgba(255, 255, 255, .05); border-color: var(--
   .search-trigger-label { display: none; }
   .audit-row { flex-direction: column; gap: 2px; }
   .audit-who { white-space: normal; }
+}
+
+/* ==========================================================================
+   Bewegung
+   Kurz und ruhig: Ansichten blenden ein, Dialoge wachsen leicht, Karten
+   heben sich beim Zeigen. Alles abschaltbar (prefers-reduced-motion, unten).
+   ========================================================================== */
+
+@keyframes view-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.content.view-enter { animation: view-in .2s var(--ease) both; }
+
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(8px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.overlay.enter { animation: overlay-in .15s var(--ease) both; }
+.overlay.enter .modal { animation: modal-in .2s var(--ease) both; }
+
+@keyframes chip-in {
+  from { opacity: 0; transform: scale(.9); }
+  to { opacity: 1; transform: scale(1); }
+}
+.label-chip { animation: chip-in .16s var(--ease) both; }
+
+@keyframes toast-out {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(6px); }
+}
+.toast.leaving { animation: toast-out .16s var(--ease) both; }
+
+@keyframes nav-mark-in {
+  from { transform: scaleY(.2); opacity: 0; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+.nav-item.active::before { animation: nav-mark-in .22s var(--ease) both; transform-origin: center; }
+
+.bcard.dragging { transform: scale(.98) rotate(-.4deg); }
+.card { transition: border-color .18s var(--ease), box-shadow .18s var(--ease); }
+.card:hover { border-color: #2b333f; }
+
+/* Gilt zuletzt: wer Bewegung abbestellt, bekommt keine. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+  }
+  .live-dot { animation: none !important; }
 }
 
 /* Nur für Screenreader, aber weiterhin im Accessibility-Baum */

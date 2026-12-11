@@ -107,12 +107,3 @@ export async function buildAssets(root: string): Promise<BuildReport> {
   return { ok: true, summary, error: null };
 }
 
-/** Fingerabdruck des zuletzt gebauten Stands (null, wenn noch keiner existiert). */
-export function currentFingerprint(root: string): string | null {
-  try {
-    const data = JSON.parse(readFileSync(join(root, BUILD_DIR, "manifest.json"), "utf8")) as { fingerprint?: unknown };
-    return typeof data.fingerprint === "string" ? data.fingerprint : null;
-  } catch {
-    return null;
-  }
-}

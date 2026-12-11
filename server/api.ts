@@ -4,7 +4,8 @@ import {
   hashPassword, verifyPassword, oauthStateCookie, clearOAuthStateCookie, parseCookies,
 } from "./auth.ts";
 import { activeOwnerCount, isOwner, memberTeamIds, q, logEvent, logMemberEvent, ensureOwner, type Task } from "./queries.ts";
-import { panelName, setSetting, setupNeeded } from "./settings.ts";
+import { normalizePublicUrl, panelName, publicUrl, setSetting, setupNeeded } from "./settings.ts";
+import { createLabel, deleteLabel, listLabels, updateLabel } from "./labels.ts";
 import {
   authorizeUrl, createOAuthState, discordConfig, DiscordError, exchangeCode, fetchDiscordGuilds,
   fetchDiscordUser, findOrCreateDiscordMember, isInGuild, linkDiscord, passwordLoginEnabled,
@@ -76,8 +77,13 @@ function requestToday(req: Request): string {
   return isValidDueDate(value) ? value : todayIso();
 }
 
-/** Öffentliche Adresse des Panels – auch hinter einem Reverse-Proxy. */
+/**
+ * Öffentliche Adresse des Panels. Ist in den Einstellungen eine feste Adresse
+ * hinterlegt, gilt sie; sonst zählt der Request (auch hinter einem Proxy).
+ */
 function requestOrigin(req: Request): string {
+  const fixed = publicUrl();
+  if (fixed) return fixed;
   const proto = (req.headers.get("x-forwarded-proto") || new URL(req.url).protocol.replace(":", "")).split(",")[0].trim();
   const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || new URL(req.url).host).split(",")[0].trim();
   const safeProto = proto === "https" || proto === "http" ? proto : "https";
@@ -461,6 +467,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const config = discordConfig();
     return json({
       panel_name: panelName(),
+      public_url: publicUrl(),
+      request_host: requestOrigin(req),
       is_owner: isOwner(me.id),
       auth: {
         password_login: passwordLoginEnabled(config),
@@ -529,12 +537,30 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
     if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Einstellungen ändern." }, 403);
     const b = await body(req);
-    const name = str(b.panel_name).trim();
-    if (!name || name.length > 60) {
-      return json({ error: "Der Panel-Name braucht 1–60 Zeichen." }, 400);
+    // Jedes Feld ist einzeln änderbar: der Panel-Name, die öffentliche Adresse
+    // oder beides. Fehlt ein Feld, bleibt der alte Wert stehen.
+    if (!("panel_name" in b) && !("public_url" in b)) {
+      return json({ error: "Keine Änderung übergeben." }, 400);
     }
-    setSetting("panel_name", name);
-    return json({ panel_name: name });
+    let name = panelName();
+    let publicAddress = publicUrl();
+    if ("panel_name" in b) {
+      name = str(b.panel_name).trim();
+      if (!name || name.length > 60) {
+        return json({ error: "Der Panel-Name braucht 1–60 Zeichen." }, 400);
+      }
+    }
+    if ("public_url" in b) {
+      try {
+        publicAddress = normalizePublicUrl(b.public_url);
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+    }
+    if ("panel_name" in b) setSetting("panel_name", name);
+    if ("public_url" in b) setSetting("public_url", publicAddress);
+    return json({ panel_name: name, public_url: publicAddress });
   }
 
   // ---------- Übersicht ----------
@@ -559,6 +585,7 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       is_support: isSupport(me.id),
       version: update.current,
       panel_name: panelName(),
+      labels: listLabels(),
       notifications: { unread: unreadCount(me.id), settings: notificationSettings(me.id), bot_ready: botReady() },
       stats,
       admin: owner
@@ -670,6 +697,46 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     return json(result, result.ok ? 200 : 400);
   }
 
+  // ---------- Labels (Katalog fürs ganze Team) ----------
+  if (parts[0] === "labels" && parts.length === 1 && method === "GET") {
+    return json({ labels: listLabels() });
+  }
+
+  if (parts[0] === "labels" && parts.length === 1 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Labels anlegen." }, 403);
+    const b = await body(req);
+    try {
+      return json({ label: createLabel(b.name, b.color), labels: listLabels() }, 201);
+    } catch (err) {
+      if (err instanceof HttpError) return json({ error: err.message }, err.status);
+      throw err;
+    }
+  }
+
+  if (parts[0] === "labels" && parts[1] && parts.length === 2) {
+    const name = decodeURIComponent(parts[1]).trim().toLowerCase();
+    if (method === "PATCH") {
+      if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Labels ändern." }, 403);
+      const b = await body(req);
+      try {
+        return json({ label: updateLabel(name, b), labels: listLabels() });
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+    }
+    if (method === "DELETE") {
+      if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen Labels löschen." }, 403);
+      try {
+        const result = deleteLabel(name);
+        return json({ ...result, labels: listLabels() });
+      } catch (err) {
+        if (err instanceof HttpError) return json({ error: err.message }, err.status);
+        throw err;
+      }
+    }
+  }
+
   // ---------- Aufgaben ----------
   if (parts[0] === "tasks" && parts.length === 1 && method === "GET") {
     const url = new URL(req.url);
@@ -706,6 +773,13 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       list = list
         .filter((t) => Boolean(t.due_at && t.due_at < today && isUnfinished(t)))
         .sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)) || a.id - b.id);
+    }
+    const label = (url.searchParams.get("label") ?? "").trim().toLowerCase();
+    if (label) {
+      list = list.filter((t) =>
+        db.query<{ n: number }, [number, string]>(
+          "SELECT COUNT(*) AS n FROM task_labels WHERE task_id = ? AND label = ?",
+        ).get(t.id, label)!.n > 0);
     }
     const search = (url.searchParams.get("q") ?? "").toLowerCase();
     if (search) {

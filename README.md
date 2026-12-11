@@ -401,12 +401,30 @@ geführt – auch private ToDos und wartende Meldungen zählen mit.
 
 - **Labels** werden klein geschrieben gespeichert (Buchstaben, Zahlen, Leerzeichen, `_` und
   `-`, max. 24 Zeichen; ein führendes `#` wird ignoriert) und lassen sich in **Aufgaben**
-  über das Label-Feld filtern.
+  über das Label-Feld filtern. Ein **Katalog fürs ganze Team** gibt jedem Label eine Farbe:
+  Owner legen Labels unter **Einstellungen → Labels** an, benennen sie um, ändern die Farbe
+  oder löschen sie. Beim Umbenennen folgen alle Aufgaben dem neuen Namen; beim Löschen wird
+  das Label von allen Aufgaben entfernt. Beim Anlegen und Planen einer Aufgabe erscheinen
+  die Labels als Chips zum Antippen. Eine vorhandene Datenbank bekommt ihren Katalog beim
+  Start aus den schon benutzten Labels.
 - **Checklisten** zeigen ihren Fortschritt als `☑ 2/5` auf Karte und Zeile. Ein Haken setzt
   den Punkt sofort, der Fortschrittsbalken sitzt im Aufgabendialog. Max. 50 Punkte.
 - **Blockierende Abhängigkeiten**: Eine Aufgabe kann auf andere warten (max. 10). Solange
   eine blockierende Aufgabe nicht erledigt oder abgelehnt ist, verweigert der Server das
   Abhaken mit einer klaren Meldung. Kreise und Selbstblockierungen werden abgelehnt.
+
+## Öffentliche Adresse (https-URL)
+
+Unter **Einstellungen → Öffentliche Adresse** (nur Owner) steht die feste Adresse des Panels,
+z. B. `https://beispiel.domain.de`. Sie gilt für Einladungs- und Passwort-Links und für den
+Discord-Redirect-Vorschlag.
+
+Die Adresse ist **immer https**: Wer `beispiel.domain.de` oder `http://beispiel.domain.de`
+einträgt, bekommt automatisch `https://beispiel.domain.de` gespeichert. Auch die Oberfläche
+zeigt die Adresse nach dem Verlassen des Feldes schon mit `https://`. Erlaubt ist nur der
+Rechnername mit Punkt, ohne Pfad, ohne Query und ohne Raute; maximal 200 Zeichen, ein
+Endschrägstrich fällt weg. Bleibt das Feld leer, nimmt das Panel die Adresse aus dem Aufruf im
+Browser (auch hinter einem Reverse-Proxy über `x-forwarded-proto` und `x-forwarded-host`).
 
 Planung, Checkliste und Abhängigkeiten dürfen Owner, die zugewiesene Person und Mitglieder der
 Zielgruppe ändern; persönliche ToDos ohne Ziel und wartende Meldungen darf ihr Ersteller bearbeiten.

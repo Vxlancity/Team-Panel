@@ -413,3 +413,24 @@ CREATE INDEX IF NOT EXISTS idx_member_events_created ON member_events(id DESC);
 
 DELETE FROM invites WHERE expires_at < datetime('now', '-30 days');
 `);
+
+// ---------- Labels ----------
+// Ein Katalog fürs ganze Team: Name, Farbe und Reihenfolge. An der Aufgabe
+// bleibt der Name in task_labels; die Farbe kommt aus dem Katalog.
+db.exec(`
+CREATE TABLE IF NOT EXISTS labels (
+  name     TEXT PRIMARY KEY,
+  color    TEXT NOT NULL DEFAULT '#8b5cf6',
+  position INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+`);
+
+// Altbestand: jedes schon benutzte Label bekommt seinen Katalog-Eintrag.
+db.exec(`
+  INSERT OR IGNORE INTO labels (name, color, position)
+  SELECT label, '#8b5cf6',
+    ROW_NUMBER() OVER (ORDER BY label) - 1
+  FROM (SELECT DISTINCT label FROM task_labels ORDER BY label)
+  WHERE label NOT IN (SELECT name FROM labels);
+`);

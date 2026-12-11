@@ -361,9 +361,65 @@ function dueChip(task) {
   return el("span", { class: "due-chip " + info.cls, title: t("Fällig am ") + task.due_at }, info.label);
 }
 
+/** Farbe eines Labels aus dem Katalog (state.boot.labels). */
+function labelColor(name) {
+  const found = (state.boot?.labels || []).find((label) => label.name === name);
+  return found?.color || "";
+}
+
+/** Label-Chips mit Farbe aus dem Katalog. */
 function labelChips(task) {
-  return (task.labels || []).map((label) =>
-    el("span", { class: "label-chip", title: "Label: " + label }, "#" + label));
+  return (task.labels || []).map((label) => {
+    const color = labelColor(label);
+    return el(
+      "span",
+      { class: "label-chip" + (color ? " colored" : ""), title: "Label: " + label,
+        style: color ? "--label-color:" + color : undefined },
+      "#" + label,
+    );
+  });
+}
+
+/**
+ * Auswahl für die Labels einer Aufgabe: Chips aus dem Katalog zum An- und
+ * Abwählen, dazu ein freies Feld für neue Namen. Liefert `{ node, value }`;
+ * value() gibt die gewählten Namen als Liste zurück.
+ */
+function labelPicker(selected = [], id = "labels") {
+  const chosen = new Set(selected);
+  const catalog = (state.boot?.labels || []).map((label) => label.name);
+  const extra = el("input", {
+    placeholder: "neues Label, mit Komma getrennt",
+    maxlength: "180",
+    "aria-label": "Neue Labels",
+  });
+  extra.value = selected.filter((name) => !catalog.includes(name)).join(", ");
+  const boxes = catalog.length
+    ? el("div", { class: "stack small", style: "gap:6px" },
+        el("div", { class: "muted small" }, t("Labels")),
+        el("div", { class: "label-pick", id },
+          ...(state.boot?.labels || []).map((label) => {
+            const box = el("input", {
+              type: "checkbox",
+              checked: chosen.has(label.name) ? "checked" : undefined,
+              onchange: (ev) => {
+                if (ev.target.checked) chosen.add(label.name);
+                else chosen.delete(label.name);
+              },
+            });
+            return el("label", {
+              class: "label-pick-item" + (chosen.has(label.name) ? " on" : ""),
+              style: "--label-color:" + label.color,
+            }, box, el("span", {}, "#" + label.name));
+          }),
+        ),
+      )
+    : null;
+  const node = el("div", { class: "stack small", style: "gap:6px" }, boxes, extra);
+  return {
+    node,
+    value: () => [...chosen, ...extra.value.split(",").map((s) => s.trim()).filter(Boolean)],
+  };
 }
 
 function checklistChip(task) {
@@ -394,7 +450,11 @@ function toast(message, isError = false) {
     { class: "toast" + (isError ? " error" : ""), role: "status", "aria-live": "polite" },
     rawText(text),
   );
-  document.querySelectorAll(".toast").forEach((old) => old.remove());
+  // Alte Meldungen blenden kurz aus, statt zu verschwinden.
+  document.querySelectorAll(".toast").forEach((old) => {
+    old.classList.add("leaving");
+    setTimeout(() => old.remove(), 180);
+  });
   document.body.append(node);
   const live = document.getElementById("live-status");
   if (live) live.textContent = text;
@@ -1298,9 +1358,14 @@ function topbar(title, actions = []) {
   );
 }
 
+/** Wechselt die Ansicht, blendet der Inhalt kurz ein (nicht bei jedem Re-Render). */
+let lastRenderedView = null;
+
 function render() {
   if (!state.me) return renderLogin();
   const view = state.view;
+  const viewChanged = lastRenderedView !== view;
+  lastRenderedView = view;
   const actions = view === "todos" || view === "week"
     ? [el("button", { class: "primary", onclick: () => openCreateTask() }, "+ Neue Aufgabe")]
     : view === "meetings"
@@ -1325,9 +1390,17 @@ function render() {
 
   syncViewUrl();
   app.replaceChildren(
-    el("div", { class: "shell" }, sidebar(), el("main", { class: "main" }, topbar(title, actions), el("div", { class: "content" }, viewContent()))),
+    el("div", { class: "shell" }, sidebar(), el("main", { class: "main" }, topbar(title, actions),
+      el("div", { class: "content" + (viewChanged ? " view-enter" : "") }, viewContent()))),
   );
-  if (state.modal) app.append(state.modal());
+  if (state.modal) {
+    const overlay = state.modal();
+    // Nur beim Öffnen einblenden – ein Re-Render (z. B. nach dem Speichern)
+    // soll den Dialog nicht erneut aufspringen lassen.
+    if (state.modalEnter) overlay.classList.add("enter");
+    state.modalEnter = false;
+    app.append(overlay);
+  }
   if (state.searchOpen) app.append(searchOverlay());
 }
 
@@ -1804,7 +1877,9 @@ function todosView() {
   });
 
   const counts = state.boot?.counts || {};
-  const allLabels = [...new Set((state.tasks || []).flatMap((t) => t.labels || []))]
+  // Filter aus dem Team-Katalog; Labels, die nur an Aufgaben hängen, kommen dazu.
+  const catalogNames = (state.boot?.labels || []).map((label) => label.name);
+  const allLabels = [...new Set([...catalogNames, ...(state.tasks || []).flatMap((t) => t.labels || [])])]
     .sort((a, b) => a.localeCompare(b, "de"));
   if (state.labelFilter && !allLabels.includes(state.labelFilter)) state.labelFilter = "";
   const labelFilter = allLabels.length
@@ -1930,6 +2005,9 @@ function showModal(factory, options = {}) {
     clearTaskUrl();
   }
   state.modal = factory;
+  // keepFocus heißt: derselbe Dialog wird nur aufgefrischt (z. B. nach dem
+  // Speichern). Dann nicht erneut einblenden.
+  state.modalEnter = !options.keepFocus;
   state.modalFocusPending = !options.keepFocus;
 }
 
@@ -2359,12 +2437,7 @@ function taskModal(data) {
   // ---------- Planung ----------
   if (canEdit) {
     const dueInput = el("input", { type: "date", value: task.due_at || "", "aria-label": "Fälligkeitsdatum" });
-    const labelsInput = el("input", {
-      value: (task.labels || []).join(", "),
-      placeholder: "z. B. bug, backend",
-      maxlength: "180",
-      "aria-label": "Labels",
-    });
+    const labelsInput = labelPicker(task.labels || [], "task-labels");
     const repeatSel = el("select", { "aria-label": "Wiederholung" },
       el("option", { value: "" }, "Keine Wiederholung"),
       el("option", { value: "daily", selected: task.repeat_rule === "daily" ? "selected" : undefined }, "Täglich"),
@@ -2380,7 +2453,7 @@ function taskModal(data) {
           "div",
           { class: "grid cols-2", style: "gap:12px" },
           field("Fällig am", dueInput),
-          field("Labels (Komma-getrennt, max. 6)", labelsInput),
+          labelsInput.node,
           field("Wiederholen", repeatSel),
         ),
         el("div", { class: "muted small", style: "margin-bottom:10px" },
@@ -2394,7 +2467,7 @@ function taskModal(data) {
             try {
               await api("/tasks/" + task.id + "/plan", {
                 method: "POST",
-                body: { due_at: dueInput.value, labels: labelsInput.value.split(","), repeat_rule: repeatSel.value },
+                body: { due_at: dueInput.value, labels: labelsInput.value(), repeat_rule: repeatSel.value },
               });
               notify("Planung gespeichert.");
               await refreshTasks();
@@ -2802,11 +2875,7 @@ function openCreateTask(preset = {}) {
   const reporter = el("input", { placeholder: "Wer hat es gemeldet? (z. B. Member Alex)" });
   const ticket = el("input", { placeholder: "Ticket-/Anliegen-Nummer (optional)" });
   const due = el("input", { type: "date", "aria-label": "Fälligkeitsdatum" });
-  const labels = el("input", {
-    placeholder: "z. B. bug, backend",
-    maxlength: "180",
-    "aria-label": "Labels",
-  });
+  const labels = labelPicker([], "new-task-labels");
   const repeat = el("select", { "aria-label": "Wiederholung" },
     el("option", { value: "" }, "Einmalig"),
     el("option", { value: "daily" }, "Täglich"),
@@ -2850,7 +2919,7 @@ function openCreateTask(preset = {}) {
       field("Ticket-Referenz", ticket),
       el("div", { class: "grid cols-2", style: "gap:12px" },
         field("Fällig am (optional)", due),
-        field("Labels (Komma-getrennt, max. 6)", labels),
+        labels.node,
         field("Wiederholen", repeat),
       ),
       el("div", { class: "muted small" },
@@ -2870,7 +2939,7 @@ function openCreateTask(preset = {}) {
             category: category.value,
             priority: priority.value,
             due_at: due.value,
-            labels: labels.value.split(","),
+            labels: labels.value(),
             repeat_rule: repeat.value || null,
           };
           const t = target.value;
@@ -3785,6 +3854,19 @@ function questionsGuideCard() {
 
 /* ---------------- Einstellungen ---------------- */
 
+/**
+ * Macht aus einer Eingabe eine https-Adresse, so wie es der Server tut:
+ * fehlendes Schema ergänzen, http zu https heben. Leer bleibt leer.
+ */
+function httpsAddress(value) {
+  const text = (value || "").trim();
+  if (!text) return "";
+  if (/^https:\/\//i.test(text)) return text;
+  if (/^http:\/\//i.test(text)) return "https://" + text.slice(7);
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text;
+  return "https://" + text.replace(/^\/+/, "");
+}
+
 function settingsView() {
   const s = state.settings || {};
   const nameInput = el("input", {
@@ -3793,6 +3875,31 @@ function settingsView() {
     maxlength: "60",
     required: "required",
   });
+
+  const urlInput = el("input", {
+    id: "public-url",
+    value: s.public_url || "",
+    maxlength: "200",
+    placeholder: "https://beispiel.domain.de",
+    inputmode: "url",
+    autocomplete: "off",
+    // Beim Verlassen des Feldes steht schon https da – was der Server ohnehin tun würde.
+    onblur: () => { urlInput.value = httpsAddress(urlInput.value); },
+  });
+
+  const saveUrl = async (ev) => {
+    const button = ev.currentTarget;
+    button.disabled = true;
+    try {
+      const res = await api("/settings", { method: "POST", body: { public_url: httpsAddress(urlInput.value) } });
+      state.settings = { ...(state.settings || {}), public_url: res.public_url };
+      urlInput.value = res.public_url;
+      toast(res.public_url ? "Öffentliche Adresse gespeichert." : "Öffentliche Adresse entfernt – es gilt der Aufruf im Browser.");
+    } catch (err) {
+      toast(err.message, true);
+    }
+    button.disabled = false;
+  };
 
   const saveName = async (ev) => {
     const button = ev.currentTarget;
@@ -3950,9 +4057,120 @@ function settingsView() {
         el("button", { class: "primary", onclick: saveName }, "Speichern"),
       ),
     ),
+    el(
+      "div",
+      { class: "card" },
+      el("h2", {}, "Öffentliche Adresse"),
+      el("p", { class: "muted small" },
+        "Die Adresse, unter der das Panel erreichbar ist. Sie steht in Einladungs- und Passwort-Links. Bleibt das Feld leer, nimmt das Panel die Adresse, mit der der Browser das Panel aufruft."),
+      el(
+        "div",
+        { class: "inline", style: "margin-top:14px;align-items:flex-end" },
+        el(
+          "div",
+          { class: "field", style: "flex:1;min-width:220px;margin:0" },
+          el("label", { for: "public-url" }, "Öffentliche Adresse"),
+          urlInput,
+        ),
+        el("button", { class: "primary", onclick: saveUrl }, "Speichern"),
+      ),
+      el("div", { class: "muted small", style: "margin-top:8px" },
+        "Das Panel macht aus jeder Eingabe eine https-Adresse: „beispiel.domain.de“ und „http://…“ werden zu https://. Nur der Rechnername, ohne Pfad. Aktuell im Browser: " +
+          (s.request_host || location.origin)),
+    ),
+    labelsCard(),
     languageCard(),
     notifySettingsCard(),
     discordCard,
+  );
+}
+
+/** Label-Verwaltung (nur Owner): anlegen, umbenennen, färben, löschen. */
+function labelsCard() {
+  const isOwner = Boolean(state.boot?.is_owner);
+  const nameInput = el("input", { placeholder: "z. B. bug", maxlength: "24", "aria-label": "Neues Label" });
+  const colorInput = el("input", { type: "color", value: "#8b5cf6", "aria-label": "Farbe" });
+
+  const after = (res) => {
+    if (state.boot) state.boot.labels = res.labels || [];
+    render();
+  };
+
+  const add = async () => {
+    const name = nameInput.value.trim();
+    if (!name) return toast("Label-Name fehlt.", true);
+    try {
+      after(await api("/labels", { method: "POST", body: { name, color: colorInput.value } }));
+      toast("Label angelegt.");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const rename = async (label) => {
+    const next = prompt(t("Neuer Name für #" + label.name + ":"), label.name);
+    if (next === null || !next.trim() || next.trim().toLowerCase() === label.name) return;
+    try {
+      after(await api("/labels/" + encodeURIComponent(label.name), {
+        method: "PATCH", body: { name: next.trim() },
+      }));
+      toast("Label umbenannt – auch an den Aufgaben.");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const recolor = async (label, color) => {
+    try {
+      after(await api("/labels/" + encodeURIComponent(label.name), { method: "PATCH", body: { color } }));
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const remove = async (label) => {
+    const question = label.count
+      ? tFormat("Label #{name} löschen? Es wird von {n} Aufgaben entfernt.", { name: label.name, n: label.count })
+      : t("Label #{name} löschen?").replace("{name}", label.name);
+    if (!confirm(question)) return;
+    try {
+      after(await api("/labels/" + encodeURIComponent(label.name), { method: "DELETE" }));
+      toast("Label gelöscht.");
+    } catch (err) { toast(err.message, true); }
+  };
+
+  const labels = [...(state.boot?.labels || [])].sort((a, b) =>
+    a.position - b.position || a.name.localeCompare(b.name, "de"));
+  const rows = labels.length
+    ? labels.map((label) => el(
+        "div",
+        { class: "spread label-row", style: "--label-color:" + label.color },
+        el("span", { class: "label-chip colored" }, "#" + label.name),
+        el("span", { class: "muted small" },
+          label.count === 1 ? t("1 Aufgabe") : t(label.count + " Aufgaben")),
+        el("span", { class: "inline", style: "gap:8px" },
+          el("input", {
+            type: "color",
+            value: label.color,
+            class: "label-color",
+            title: t("Farbe"),
+            "aria-label": t("Farbe") + " #" + label.name,
+            onchange: (ev) => recolor(label, ev.target.value),
+          }),
+          el("button", { class: "small ghost", onclick: () => rename(label) }, "Umbenennen"),
+          el("button", { class: "small ghost danger", onclick: () => remove(label) }, "Löschen"),
+        ),
+      ))
+    : [el("div", { class: "muted small" }, "Noch keine Labels.")];
+
+  return el(
+    "div",
+    { class: "card" },
+    el("h2", {}, "Labels"),
+    el("p", { class: "muted small" },
+      "Labels gelten fürs ganze Team. An einer Aufgabe lassen sich bis zu 6 wählen; die Farbe erscheint überall im Panel."),
+    el("div", { class: "stack small", style: "gap:8px;margin-top:12px" }, ...rows),
+    isOwner
+      ? el("div", { class: "label-add" },
+          el("label", { class: "label-color-field" },
+            el("span", { class: "muted small" }, t("Farbe")), colorInput),
+          nameInput,
+          el("button", { class: "primary", onclick: add }, "Label anlegen"))
+      : el("div", { class: "muted small", style: "margin-top:12px" }, "Nur Owner ändern Labels."),
   );
 }
 
@@ -4645,10 +4863,6 @@ async function bootApp() {
 }
 
 /* ---------------- Benachrichtigungen, Ziele, Anhänge, Admin-Daten ---------------- */
-
-function languageLabel(code) {
-  return LANGUAGES.find((language) => language.code === code)?.label || code;
-}
 
 /** Kleiner Umschalter in der Kopfzeile: zeigt die Sprache, auf die gewechselt wird. */
 function languageSwitch() {
