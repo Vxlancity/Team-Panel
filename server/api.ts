@@ -24,7 +24,7 @@ import { listNotifications, markRead, notificationSettings, setNotificationSetti
 import { addFile, addLink, attachmentFile, deleteAttachment, listAttachments, uploadStats } from "./attachments.ts";
 import { addMeetingItem, deleteMeeting, deleteMeetingItem, meetingItems, setMeetingDecision, setMeetingItemDone, taskFromMeetingItem } from "./meetings.ts";
 import { backupDatabase, backupPath, listBackups } from "./backup.ts";
-import { applyRoleSync, botReady, guildMemberRoles, removeRoleMapping, roleMappings, setRoleMapping } from "./discord-bot.ts";
+import { applyRoleSync, botReady, guildMemberRoles, removeRoleMapping, roleMappings, sendDiscordDMDetailed, setRoleMapping } from "./discord-bot.ts";
 import { lastRoleSync, syncAllRoles } from "./role-sync.ts";
 import { statSync } from "node:fs";
 import { join } from "node:path";
@@ -575,6 +575,24 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
     saveBotToken(token);
     return json(botPanelState());
+  }
+
+  // Test-DM an das eigene Konto: zeigt, ob der Bot wirklich schreiben kann.
+  if (parts[0] === "settings" && parts[1] === "discord" && parts[2] === "bot" && parts[3] === "test" && parts.length === 4 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen den Bot einrichten." }, 403);
+    const row = q.memberById.get(me.id);
+    if (!row?.discord_id) {
+      return json({ error: "Dein Konto hat noch kein Discord. Verknüpfe es zuerst unter Einstellungen → Discord." }, 400);
+    }
+    const result = await sendDiscordDMDetailed(
+      row.discord_id,
+      "Test vom TeamPanel: Wenn du diese Nachricht liest, klappen Discord-DMs.",
+    );
+    if (!result.ok) {
+      const code = result.status ? ` (${result.status})` : "";
+      return json({ error: `Discord hat die DM abgelehnt${code}: ${result.error}` }, 400);
+    }
+    return json({ ok: true });
   }
 
   if (parts[0] === "settings" && parts[1] === "discord" && parts[2] === "bot" && parts[3] === "reset" && parts.length === 4 && method === "POST") {

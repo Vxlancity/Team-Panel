@@ -424,6 +424,10 @@ const EN = {
   "Rollen im Panel": "Roles in the panel",
   "Leitung entziehen": "Remove lead",
   "Reihenfolge gespeichert.": "Order saved.",
+  "Test-DM an mich": "Test DM to me",
+  "Test-DM ist raus – schau in Discord nach.": "Test DM is sent – check Discord.",
+  "Dein Konto hat noch kein Discord. Verknüpfe es zuerst unter Einstellungen → Discord.":
+    "Your account has no Discord yet. Link it first under Settings → Discord.",
   "Ziehen zum Sortieren": "Drag to sort",
   "Nur Owner dürfen die Reihenfolge ändern.": "Only owners may change the order.",
   "Die Liste der Gruppen passt nicht.": "The list of groups does not match.",

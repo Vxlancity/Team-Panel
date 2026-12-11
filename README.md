@@ -151,6 +151,10 @@ Portal anlegen, unter **Bot → Privileged Gateway Intents** die **Server Member
 aktivieren und ihn mit `bot`-Scope auf den Server einladen. Ohne Token läuft alles andere
 normal weiter; Discord-Hinweise werden dann einfach nicht zugestellt.
 
+Ob die DMs wirklich ankommen, prüft **Admin → Discord-Bot → „Test-DM an mich“**. Der Knopf
+schickt eine Nachricht an das eigene verknüpfte Konto und nennt den Grund von Discord, wenn es
+nicht geht (z. B. `401` = Token ungültig, `403` = Person erlaubt keine DMs von Server-Mitgliedern).
+
 ### Discord-Anmeldung im Panel einrichten
 
 Die Werte lassen sich direkt im Panel eintragen: **Admin → Discord-Anmeldung (OAuth)**. Dort

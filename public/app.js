@@ -2,7 +2,7 @@ import { LANGUAGES, getLang, setLang, initLang, localeTag, t, tFormat } from "./
 
 // Welche Oberfläche der Browser geladen hat. Der Server prüft das und tauscht
 // eine veraltete Datei beim nächsten Start aus (siehe server/assets.ts).
-const APP_VERSION = "0.9.9";
+const APP_VERSION = "0.9.10";
 
 // Vor dem ersten Render: gespeicherte Sprache oder Browsersprache.
 initLang();
@@ -4538,6 +4538,20 @@ function botPreviewCard() {
     }
   };
 
+  // Prüft den ganzen Weg bis Discord und nennt den Grund, wenn es klemmt.
+  const testDm = async (ev) => {
+    const button = ev.currentTarget;
+    button.disabled = true;
+    try {
+      await api("/settings/discord/bot/test", { method: "POST" });
+      toast("Test-DM ist raus – schau in Discord nach.");
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  };
+
   const reset = async () => {
     if (!confirm(t("Im Panel gespeicherten Bot-Token löschen? Die Egg-Variable bleibt."))) return;
     try {
@@ -4565,6 +4579,7 @@ function botPreviewCard() {
     el("div", { class: "inline", style: "align-items:flex-end;gap:8px" },
       el("div", { class: "field", style: "flex:1;min-width:220px;margin:0" }, tokenInput),
       el("button", { class: "primary", "data-focus-key": "bot-ok", onclick: save }, "Token speichern"),
+      el("button", { class: "ghost", onclick: testDm }, "Test-DM an mich"),
       bot.source === "panel" ? el("button", { class: "ghost", onclick: reset }, "Löschen") : null),
     bot.source === "env"
       ? el("div", { class: "muted small", style: "margin-top:8px" },

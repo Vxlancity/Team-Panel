@@ -26,25 +26,58 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
   });
 }
 
-/** Direktnachricht an ein Discord-Konto. Gibt false zurück, wenn es nicht ging. */
-export async function sendDiscordDM(discordId: string, content: string): Promise<boolean> {
-  if (!botReady() || !discordId) return false;
+export type DmResult = { ok: boolean; status: number; error: string };
+
+/**
+ * Direktnachricht mit Grund: Discord sagt, warum es nicht ging (401 = Token
+ * ungültig, 403 = Person erlaubt keine DMs). Der Text hilft im Admin-Bereich.
+ */
+export async function sendDiscordDMDetailed(discordId: string, content: string): Promise<DmResult> {
+  if (!botReady()) {
+    return { ok: false, status: 0, error: "Es fehlt der Bot-Token oder die Server-ID." };
+  }
+  if (!discordId) return { ok: false, status: 0, error: "Dieses Konto hat kein Discord verknüpft." };
   try {
     const channel = await api("/users/@me/channels", {
       method: "POST",
       body: JSON.stringify({ recipient_id: discordId }),
     });
-    if (!channel.ok) return false;
+    if (!channel.ok) return { ok: false, status: channel.status, error: await discordError(channel) };
     const data = (await channel.json()) as { id?: string };
-    if (!data.id) return false;
+    if (!data.id) return { ok: false, status: channel.status, error: "Discord hat keinen DM-Kanal geschickt." };
     const message = await api(`/channels/${data.id}/messages`, {
       method: "POST",
       body: JSON.stringify({ content: content.slice(0, 1900) }),
     });
-    return message.ok;
-  } catch {
-    return false;
+    if (!message.ok) return { ok: false, status: message.status, error: await discordError(message) };
+    return { ok: true, status: message.status, error: "" };
+  } catch (err) {
+    return { ok: false, status: 0, error: err instanceof Error ? err.message : "Unbekannter Fehler" };
   }
+}
+
+/** Fehlertext aus einer Discord-Antwort, kurz und lesbar. */
+async function discordError(res: Response): Promise<string> {
+  // Die häufigen Fälle bekommen einen Satz, den man ohne Discord-Wissen versteht.
+  if (res.status === 401) return "Der Bot-Token ist ungültig oder wurde zurückgesetzt.";
+  if (res.status === 403) return "Diese Person erlaubt keine DMs von Server-Mitgliedern.";
+  if (res.status === 404) return "Diese Discord-ID kennt Discord nicht (Konto gelöscht oder falsch verknüpft).";
+  try {
+    const data = (await res.json()) as { message?: string };
+    if (data?.message) return data.message;
+  } catch {
+    /* kein JSON */
+  }
+  return res.statusText || "Discord hat die Anfrage abgelehnt.";
+}
+
+/** Direktnachricht an ein Discord-Konto. Gibt false zurück, wenn es nicht ging. */
+export async function sendDiscordDM(discordId: string, content: string): Promise<boolean> {
+  const result = await sendDiscordDMDetailed(discordId, content);
+  if (!result.ok && result.status) {
+    console.warn(`[discord] DM an ${discordId} fehlgeschlagen (${result.status}): ${result.error}`);
+  }
+  return result.ok;
 }
 
 /** Rollen einer Person im konfigurierten Server (Bot-Sicht). */
