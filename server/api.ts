@@ -10,7 +10,7 @@ import {
   authorizeUrl, createOAuthState, discordConfig, DiscordError, exchangeCode, fetchDiscordGuilds,
   fetchDiscordUser, findOrCreateDiscordMember, isInGuild, linkDiscord, passwordLoginEnabled,
   takeOAuthState, canStoreDiscordSecret, clearDiscordConfig, discordLoginAllowed, discordSecretSource,
-  discordSetting, saveDiscordConfig,
+  discordSetting, saveDiscordConfig, botTokenSetting, saveBotToken, clearBotToken,
 } from "./discord.ts";
 import {
   addChecklistItem, addComment, addDependency, assign, canDeleteTask, canEditInfoTask, canEditTask,
@@ -104,6 +104,20 @@ return { port, target: host, source: isIpv4(host) ? "ip" : "host" };
 }
 
 
+/**
+ * Stand des Bot-Tokens für den Admin-Bereich: gesetzt oder nicht, Herkunft und
+ * ob der Bot wirklich antwortet. Der Token selbst wird nie ausgegeben.
+ */
+function botPanelState() {
+  const setting = botTokenSetting();
+  return {
+    set: Boolean(setting.value),
+    source: setting.source,
+    ready: botReady(),
+    can_store: canStoreDiscordSecret(),
+  };
+}
+
 /** Öffentlicher Callback, den der Owner im Discord Developer Portal einträgt. */
 function suggestedRedirect(req: Request): string {
   return `${requestOrigin(req)}/api/auth/discord/callback`;
@@ -125,6 +139,7 @@ function discordPanelState(req: Request) {
     secret_set: Boolean(config.clientSecret),
     secret_source: discordSecretSource(),
     can_store_secret: canStoreDiscordSecret(),
+    data_dir: process.env.DATA_DIR || "./data",
     suggested_redirect_uri: suggestedRedirect(req),
     fields: {
       client_id: { value: fields.client_id.value, source: fields.client_id.source },
@@ -530,11 +545,41 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     }
     if (input.client_secret && !canStoreDiscordSecret()) {
       return json({
-        error: "Für das Speichern des Secrets fehlt TEAMPANEL_SECRET (beliebige lange Zufallszeichenkette) im Egg bzw. in der .env. Alternativ DISCORD_CLIENT_SECRET setzen.",
+        error: "Der Server konnte den Schlüssel nicht in DATA_DIR ablegen. Bitte Schreibrechte prüfen oder TEAMPANEL_SECRET setzen.",
       }, 400);
     }
     saveDiscordConfig(input);
     return json(discordPanelState(req));
+  }
+
+  // ---------- Discord-Bot-Token im Admin-Bereich ----------
+  if (parts[0] === "settings" && parts[1] === "discord" && parts[2] === "bot" && parts.length === 3 && method === "GET") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen den Bot einrichten." }, 403);
+    return json(botPanelState());
+  }
+
+  if (parts[0] === "settings" && parts[1] === "discord" && parts[2] === "bot" && parts.length === 3 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen den Bot einrichten." }, 403);
+    const b = await body(req);
+    const token = str(b.token).trim();
+    if (!token) return json({ error: "Bitte den Bot-Token eintragen." }, 400);
+    // Discord-Bot-Token haben drei Teile, getrennt durch Punkte.
+    if (!/^[\w-]{20,}\.[\w-]{5,}\.[\w-]{20,}$/.test(token)) {
+      return json({ error: "Das sieht nicht wie ein Bot-Token aus. Er steht im Developer Portal unter Bot → Reset Token." }, 400);
+    }
+    if (!canStoreDiscordSecret()) {
+      return json({
+        error: "Der Server konnte den Schlüssel nicht in DATA_DIR ablegen. Bitte Schreibrechte prüfen oder TEAMPANEL_SECRET setzen.",
+      }, 400);
+    }
+    saveBotToken(token);
+    return json(botPanelState());
+  }
+
+  if (parts[0] === "settings" && parts[1] === "discord" && parts[2] === "bot" && parts[3] === "reset" && parts.length === 4 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen den Bot einrichten." }, 403);
+    clearBotToken();
+    return json(botPanelState());
   }
 
   // "reset" muss vor dem Speichern stehen: sonst fängt POST /settings/discord den Pfad ab.
