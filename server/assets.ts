@@ -51,6 +51,18 @@ export function assetsVersion(publicDir = join(import.meta.dir, "..", "public"))
 }
 
 /**
+ * Steht das Bot-Token-Feld im ausgelieferten app.js? Dient /version als Hinweis,
+ * ob der Browser die neue Oberfläche überhaupt bekommen kann.
+ */
+export function hasBotTokenField(publicDir = join(import.meta.dir, "..", "public")): boolean {
+  try {
+    return readFileSync(join(publicDir, "app.js"), "utf8").includes("/settings/discord/bot");
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fehlt die Oberfläche im Egg oder ist sie älter als das Panel, holt sie sich der
  * Server aus dem GitHub-Archiv dieser Version. Fehlt das Programm tar, kommt der
  * Inhalt über die GitHub-API (eine Datei pro Anfrage).

@@ -7,7 +7,7 @@ import { notFoundPageHtml } from "./not-found-page.ts";
 import { setupNeeded } from "./settings.ts";
 import { LOCAL_VERSION, maintenanceState, startAutoCheck } from "./update.ts";
 import { registerInstance } from "./instances.ts";
-import { assetsVersion, repairAssets } from "./assets.ts";
+import { assetsVersion, hasBotTokenField, repairAssets } from "./assets.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 
@@ -54,6 +54,30 @@ function publicPage(name: string, builtin: () => string, status = 200): Response
   }
 }
 
+/**
+ * index.html mit Versions-Abfrage an app.js und styles.css. Ändert sich das Bündel,
+ * holt der Browser die neuen Dateien und zeigt keine alte Kopie aus dem Cache –
+ * sonst fehlen neue Felder, obwohl der Server sie schon hat.
+ */
+function appShell(): Response {
+  let html: string;
+  try {
+    html = readFileSync(join(PUBLIC_DIR, "index.html"), "utf8");
+  } catch {
+    return new Response(
+      "Die Datei public/index.html fehlt auf dem Server. Unter /version zeigt der Server, welche Version er hat.",
+      { status: 502, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } },
+    );
+  }
+  const v = assetsVersion(PUBLIC_DIR) || LOCAL_VERSION;
+  html = html
+    .replace(/(["'])\/app\.js(\?[^"']*)?(["'])/g, `$1/app.js?v=${v}$3`)
+    .replace(/(["'])\/styles\.css(\?[^"']*)?(["'])/g, `$1/styles.css?v=${v}$3`);
+  return new Response(html, {
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 /** Schöne 404-Seite statt einer weißen SPA-Seite für jeden Tippfehler. */
 function notFoundPage(): Response {
   const hint = !existsSync(join(PUBLIC_DIR, "app.js"))
@@ -78,6 +102,7 @@ async function serveStatic(pathname: string): Promise<Response> {
   if (!candidate.startsWith(normalize(PUBLIC_DIR))) {
     return new Response("Forbidden", { status: 403 });
   }
+  if (rel === "index.html") return appShell();
   if (existsSync(candidate) && statSync(candidate).isFile()) {
     const type = rel.endsWith(".js") ? "application/javascript; charset=utf-8"
       : rel.endsWith(".css") ? "text/css; charset=utf-8" : null;
@@ -104,9 +129,7 @@ async function serveStatic(pathname: string): Promise<Response> {
   }
   if (!isAppRoute(pathname)) return notFoundPage();
   // SPA-Fallback: jede Unter-URL (z. B. /fragen, /ueber) liefert das Panel aus.
-  return new Response(Bun.file(join(PUBLIC_DIR, "index.html")), {
-    headers: { "cache-control": "no-cache" },
-  });
+  return appShell();
 }
 
 const port = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
@@ -127,9 +150,13 @@ const server = Bun.serve({
         return res;
       }
           if (path === "/version") {
+        const ui = assetsVersion(PUBLIC_DIR);
         return new Response(JSON.stringify({
           version: LOCAL_VERSION,
-          assets: assetsVersion(PUBLIC_DIR) || "fehlt",
+          assets: ui || "fehlt",
+          // Steht das Token-Feld im ausgelieferten Bündel? Bei false fehlt der
+          // Server-Datei public/app.js der neue Stand.
+          bot_token_field: hasBotTokenField(PUBLIC_DIR),
         }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
       }
       if (path.startsWith("/health")) {
