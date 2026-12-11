@@ -4077,11 +4077,74 @@ function settingsView() {
       el("div", { class: "muted small", style: "margin-top:8px" },
         "Das Panel macht aus jeder Eingabe eine https-Adresse: „beispiel.domain.de“ und „http://…“ werden zu https://. Nur der Rechnername, ohne Pfad. Aktuell im Browser: " +
           (s.request_host || location.origin)),
+      domainCard(urlInput),
     ),
     labelsCard(),
     languageCard(),
     notifySettingsCard(),
     discordCard,
+  );
+}
+
+/**
+ * Domain verbinden: sagt genau, welchen DNS-Eintrag die eingetragene Adresse
+ * in Cloudflare braucht. Eintragen, Knopf drücken, CNAME/A-Record übernehmen.
+ */
+function domainCard(urlInput) {
+  if (!state.boot?.is_owner) return null;
+  const box = el("div", { class: "stack small", style: "gap:8px;margin-top:14px" });
+  const copyBox = el("input", { readonly: "readonly", "aria-label": "Zum Kopieren", class: "sr-only" });
+
+  const copy = async (text) => {
+    try {
+      copyBox.value = text;
+      copyBox.select();
+      await navigator.clipboard.writeText(text);
+      toast("Kopiert: " + text);
+    } catch {
+      toast("Kopieren ging nicht – bitte von Hand eintragen: " + text, true);
+    }
+  };
+
+  const check = async (ev) => {
+    const button = ev.currentTarget;
+    const address = httpsAddress(urlInput.value);
+    if (!address) return toast("Bitte zuerst die öffentliche Adresse eintragen.", true);
+    button.disabled = true;
+    try {
+      const d = await api("/settings/domain", { method: "POST", body: { public_url: address } });
+      box.replaceChildren(
+        el("div", { class: "notice ok" },
+          t("Adresse"), " ", el("b", {}, "https://" + d.host), " ", t("für die Zone"), " ", el("b", {}, d.zone)),
+        el("div", { class: "inline", style: "gap:8px" },
+          el("span", { class: "muted small" }, t("Name im Eintrag:")),
+          el("code", {}, d.record_name),
+          el("span", { class: "muted small" }, t("Ziel:")),
+          el("code", {}, d.target),
+          el("button", { class: "small ghost", type: "button", onclick: () => copy(d.record_name) }, "Name kopieren"),
+          d.cname_target
+            ? el("button", { class: "small ghost", type: "button", onclick: () => copy(d.cname_target) }, t("CNAME kopieren"))
+            : null,
+        ),
+        el("ol", { class: "domain-steps" }, ...(d.steps || []).map((step) => el("li", {}, step))),
+      );
+    } catch (err) {
+      toast(err.message, true);
+    }
+    button.disabled = false;
+  };
+
+  return el(
+    "div",
+    { style: "margin-top:16px;padding-top:14px;border-top:1px solid var(--border)" },
+    el("div", { class: "spread" },
+      el("b", {}, "Domain verbinden"),
+      el("button", { class: "small primary", type: "button", onclick: check }, "Cloudflare-Eintrag zeigen"),
+    ),
+    el("div", { class: "muted small", style: "margin-top:6px" },
+      "Adresse oben eintragen, dann zeigt das Panel den genauen DNS-Eintrag für Cloudflare – ohne Umleitung und ohne Regeln, solange das Panel auf Port 443 erreichbar ist."),
+    copyBox,
+    box,
   );
 }
 
