@@ -9,7 +9,7 @@ Pterodactyl/FeatherPanel-Bun-Egg.
 
 Lizenz: MIT – das Panel darf frei genutzt, verändert und weitergegeben werden.
 
-[![TeamPanel-Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fteam-panel-installationen.vxlancity.workers.dev%2Fshields)](https://github.com/Vxlancity/Team-Panel#wer-nutzt-teampanel)
+[![Lizenz: MIT](https://img.shields.io/badge/Lizenz-MIT-3fb950)](LICENSE)
 
 ## Lokal starten
 
@@ -209,10 +209,12 @@ IP, keine Adresse, keine Namen, keine Paneldaten; der Zähler speichert nur den 
 - Abschalten: `INSTALL_STATS_OPT_OUT=1` im Egg bzw. in der `.env`. Anderer Zähler:
   `INSTALL_STATS_URL=https://…`.
 - Ist der Zähler nicht erreichbar, zeigt das Panel einfach keine Zahl – sonst ändert sich nichts.
-- Das Badge oben im README liest dieselbe Zahl vom Zähler.
+- Das Badge oben im README zeigt die Lizenz. Die Zahl der Server steht nur im Panel;
+  der frühere Beispiel-Zähler ist nicht mehr erreichbar.
 
 Der Zähler selbst liegt in `stats/` (Cloudflare Worker + D1): `POST /ping` zählt einen Server,
-`GET /stats` liefert `active`/`total`, `GET /shields` liefert das Badge für shields.io.
+`GET /stats` liefert `active`/`total`, `GET /shields` liefert ein shields.io-Badge, wenn man es
+wieder einbinden will.
 Deployen: `npx wrangler d1 create team-panel-installationen`, die `database_id` in
 `stats/wrangler.jsonc` eintragen, dann `npx wrangler d1 execute team-panel-installationen
 --remote --file=stats/schema.sql` und `npx wrangler deploy` in `stats/`.
