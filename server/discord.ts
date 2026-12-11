@@ -2,6 +2,8 @@ import { db } from "./db.ts";
 import { ensureOwner, hasLinkedOwner, q, type Member } from "./queries.ts";
 import { getSetting } from "./settings.ts";
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 export type DiscordConfig = {
   enabled: boolean;
@@ -40,15 +42,44 @@ type DiscordKey = typeof DISCORD_KEYS[number];
 
 /* ---------------- Discord-Konfiguration im Panel ---------------- */
 
+const DATA_DIR = process.env.DATA_DIR || "./data";
+const GENERATED_KEY_FILE = "secret.key";
+
+/**
+ * Schlüssel für verschlüsselte Werte. Ohne TEAMPANEL_SECRET/PANEL_SECRET wird
+ * einmalig eine Zufallszeichenkette erzeugt und neben der Datenbank abgelegt
+ * (dataDir/secret.key). So lässt sich das Client-Secret ohne Egg-Eintrag
+ * speichern; beim Wegfall dieses Schritts bleibt nur DISCORD_CLIENT_SECRET.
+ */
 function secretKey(): Buffer | null {
   const source = env("TEAMPANEL_SECRET") || env("PANEL_SECRET") || env("DISCORD_CLIENT_SECRET");
-  return source ? createHmac("sha256", "team-panel/v1").update(source).digest() : null;
+  const value = source || generatedSecret();
+  return value ? createHmac("sha256", "team-panel/v1").update(value).digest() : null;
+}
+
+let generated: string | null | undefined;
+
+function generatedSecret(): string | null {
+  if (generated !== undefined) return generated;
+  const file = join(DATA_DIR, GENERATED_KEY_FILE);
+  try {
+    const existing = readFileSync(file, "utf8").trim();
+    if (existing) return (generated = existing);
+  } catch {}
+  const value = randomBytes(32).toString("base64url");
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, value + "\n", { mode: 0o600 });
+    generated = value;
+  } catch {
+    generated = null;
+  }
+  return generated;
 }
 
 /**
- * Das Client-Secret wird verschlüsselt in der Datenbank abgelegt. Fehlt ein
- * Schlüssel (keine Env-Variable), lässt es sich nicht speichern – dann bleibt
- * DISCORD_CLIENT_SECRET der einzige Weg.
+ * Das Client-Secret wird verschlüsselt in der Datenbank abgelegt. Der Schlüssel
+ * kommt aus TEAMPANEL_SECRET oder wird automatisch neben der Datenbank erzeugt.
  */
 export function canStoreDiscordSecret(): boolean {
   return secretKey() !== null;
@@ -96,6 +127,34 @@ export function discordSetting(key: DiscordKey): { value: string; source: Config
   if (fromEnv) return { value: fromEnv, source: "env" };
   const stored = readStored(key);
   return { value: stored, source: stored ? "panel" : null };
+}
+
+/**
+ * Bot-Token: Egg-Variable hat Vorrang, sonst der im Panel gespeicherte Wert.
+ * Gespeichert wird verschlüsselt wie das Client-Secret.
+ */
+export function botTokenSetting(): { value: string; source: ConfigSource } {
+  const fromEnv = env("DISCORD_BOT_TOKEN");
+  if (fromEnv) return { value: fromEnv, source: "env" };
+  const stored = getSetting("discord_bot_token");
+  const value = stored ? decrypt(stored) ?? "" : "";
+  return { value, source: value ? "panel" : null };
+}
+
+/** Bot-Token im Panel speichern (verschlüsselt). Leer = nichts ändern. */
+export function saveBotToken(token: string) {
+  const value = token.trim();
+  if (!value) return;
+  if (!canStoreDiscordSecret()) throw new Error("Kein Schlüssel für verschlüsselte Werte");
+  db.query(`
+    INSERT INTO settings (key, value) VALUES ('discord_bot_token', ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(encrypt(value));
+}
+
+/** Entfernt nur den im Panel gespeicherten Bot-Token; die Egg-Variable bleibt. */
+export function clearBotToken() {
+  db.query("DELETE FROM settings WHERE key = 'discord_bot_token'").run();
 }
 
 export function discordSecretSource(): ConfigSource {
