@@ -9,6 +9,7 @@ import { LOCAL_VERSION, maintenanceState, startAutoCheck } from "./update.ts";
 import { registerInstance } from "./instances.ts";
 import { assetsVersion, hasBotTokenField, repairAssets } from "./assets.ts";
 import { startRoleSync } from "./role-sync.ts";
+import { handleCounter } from "./stats.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 
@@ -150,7 +151,13 @@ const server = Bun.serve({
         const res = await handleApi(req, path);
         return res;
       }
-          if (path === "/version") {
+          // Zähler für Installationen: absichtlich ohne Login, damit das Badge und
+      // andere Panels ihn lesen können.
+      if (path === "/ping" || path === "/stats" || path === "/shields" || path === "/versions") {
+        const res = await handleCounter(req, path);
+        if (res) return res;
+      }
+      if (path === "/version") {
         const ui = assetsVersion(PUBLIC_DIR);
         return new Response(JSON.stringify({
           version: LOCAL_VERSION,

@@ -98,6 +98,14 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+-- Zähler für Installationen: nur Hash, Version und Tag der letzten Meldung.
+CREATE TABLE IF NOT EXISTS install_servers (
+  id         TEXT PRIMARY KEY,
+  version    TEXT NOT NULL DEFAULT '',
+  first_seen TEXT NOT NULL DEFAULT (date('now')),
+  last_seen  TEXT NOT NULL DEFAULT (date('now'))
+);
+
 CREATE TABLE IF NOT EXISTS oauth_states (
   state      TEXT PRIMARY KEY,
   mode       TEXT NOT NULL DEFAULT 'login',

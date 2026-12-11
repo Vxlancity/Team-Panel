@@ -12,7 +12,9 @@ import { getSetting, setSetting } from "./settings.ts";
  * Ohne INSTALL_STATS_URL passiert nichts, und INSTALL_STATS_OPT_OUT=1 schaltet ab.
  */
 
-const DEFAULT_STATS_URL = "https://team-panel-installationen.vxlancity.workers.dev";
+// Der Zähler läuft im Panel selbst (siehe server/stats.ts); /ping, /stats und
+// /shields gibt es auf jeder Installation.
+const DEFAULT_STATS_URL = "https://team.aeracraft.de";
 const REPORT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8_000;
 const THROTTLE_MS = 60 * 1000;

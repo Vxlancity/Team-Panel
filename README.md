@@ -9,6 +9,7 @@ Pterodactyl/FeatherPanel-Bun-Egg.
 
 Lizenz: MIT – das Panel darf frei genutzt, verändert und weitergegeben werden.
 
+[![TeamPanel-Server](https://img.shields.io/endpoint?url=https%3A%2F%2Fteam.aeracraft.de%2Fshields)](https://team.aeracraft.de/stats)
 [![Lizenz: MIT](https://img.shields.io/badge/Lizenz-MIT-3fb950)](LICENSE)
 
 ## Lokal starten
@@ -209,15 +210,14 @@ IP, keine Adresse, keine Namen, keine Paneldaten; der Zähler speichert nur den 
 - Abschalten: `INSTALL_STATS_OPT_OUT=1` im Egg bzw. in der `.env`. Anderer Zähler:
   `INSTALL_STATS_URL=https://…`.
 - Ist der Zähler nicht erreichbar, zeigt das Panel einfach keine Zahl – sonst ändert sich nichts.
-- Das Badge oben im README zeigt die Lizenz. Die Zahl der Server steht nur im Panel;
-  der frühere Beispiel-Zähler ist nicht mehr erreichbar.
+- Das Badge oben im README liest dieselbe Zahl: „gesamte Server · heute aktiv“ von
+  `https://team.aeracraft.de/shields`.
 
-Der Zähler selbst liegt in `stats/` (Cloudflare Worker + D1): `POST /ping` zählt einen Server,
-`GET /stats` liefert `active`/`total`, `GET /shields` liefert ein shields.io-Badge, wenn man es
-wieder einbinden will.
-Deployen: `npx wrangler d1 create team-panel-installationen`, die `database_id` in
-`stats/wrangler.jsonc` eintragen, dann `npx wrangler d1 execute team-panel-installationen
---remote --file=stats/schema.sql` und `npx wrangler deploy` in `stats/`.
+Der Zähler läuft im Panel selbst, ein fremder Dienst ist nicht nötig: `POST /ping` zählt einen
+Server, `GET /stats` liefert `active`/`total`, `GET /versions` die Versionen und `GET /shields`
+das Badge. Gespeichert wird in `install_servers` in `panel.db` – nur Hash, Version und Tag.
+Der Cloudflare-Worker in `stats/` bleibt als Alternative, wenn man den Zähler getrennt
+betreiben will (Deploy: `npx wrangler deploy` in `stats/`).
 
 ## Ideen-Tab
 
