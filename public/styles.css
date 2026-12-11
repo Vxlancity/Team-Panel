@@ -1749,6 +1749,15 @@ button.bcol-add:hover { color: var(--accent-soft); border-color: rgba(74, 222, 1
   padding: 6px 0;
   border-bottom: 1px solid var(--border, rgba(255, 255, 255, .08));
 }
+.domain-steps {
+  margin: 4px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
 .label-row input[type="color"],
 .label-add input[type="color"] {
   width: 46px;
