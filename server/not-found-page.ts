@@ -1,50 +1,12 @@
 /**
- * 404-Seite, die ohne public/404.html auskommt.
+ * Seite für unbekannte Adressen und für fehlende Dateien.
  *
- * Fehlt die Datei nach einem Update im Container, scheiterte jede unbekannte
- * Adresse mit ENOENT statt mit einer 404-Seite. Diese Fassung steckt deshalb im
- * Code des Servers selbst und ist zweisprachig wie die Datei.
- *
- * public/404.html bleibt die Quelle der Wahrheit für Aussehen und Ablauf; die
- * Teile zwischen den tp:-Markern werden ebenfalls hier eingebettet (geprüft in
- * tests/static-pages.test.ts), damit beide Fassungen nicht auseinanderlaufen.
+ * Die Teile style, markup und script stehen auch in public/404.html zwischen
+ * tp:-Markern. Der Test tests/static-pages.test.ts hält beide Fassungen gleich.
+ * Ein optionaler Hinweis (z. B. „app.js fehlt“) kommt als Parameter mit.
  */
 
-export const NOT_FOUND_PAGE_MARKUP = [
-  '<div class="lang-switch" role="group" aria-label="Sprache / Language">',
-  '<button type="button" data-lang="de">DE</button>',
-  '<button type="button" data-lang="en">EN</button>',
-  "</div>",
-  '<span class="eyebrow"><span class="live-dot"></span><span id="eyebrow">Seite nicht gefunden</span></span>',
-  '<div class="glitch" data-text="404" aria-hidden="true">404</div>',
-  '<h1 id="headline">Diese Seite ist <span class="accent">verschwunden</span>.</h1>',
-  '<p class="lead" id="lead">',
-  "  Vielleicht wurde sie umbenannt, gelöscht oder hat sich einfach in einem anderen",
-  "  Browser-Tab versteckt. Das Panel selbst läuft weiter – hier geht es zurück.",
-  "</p>",
-  '<p class="quip" id="quip">Ich schwöre, sie war eben noch da.</p>',
-  "",
-  '<div class="actions">',
-  '<a class="btn primary" href="/" id="back-link">← Zurück zum Panel</a>',
-  '<a class="btn" href="/board" id="board-link">Zum Board</a>',
-  '<a class="btn" href="/aufgaben" id="tasks-link">Aufgaben</a>',
-  "</div>",
-  "",
-  '<div class="trail" aria-hidden="true">',
-  "<span></span><span></span><span></span><span></span><span></span><span></span>",
-  "</div>",
-  "",
-  '<p class="hint" id="hint">Tipp: <kbd>Alt</kbd> + <kbd>←</kbd> bringt dich einen Schritt zurück.</p>',
-  "",
-  '<div class="foot">',
-  '<a href="/ueber" id="about-link">Über TeamPanel</a>',
-  "<span>·</span>",
-  '<a href="https://github.com/Vxlancity/Team-Panel" target="_blank" rel="noopener noreferrer">GitHub ↗</a>',
-  "</div>",
-].join("\n");
-
-export const NOT_FOUND_PAGE_STYLE = `
-      :root {
+export const NOT_FOUND_PAGE_STYLE = `:root {
         --bg: #07090c;
         --card: #0d1116;
         --border: #232a34;
@@ -275,11 +237,40 @@ export const NOT_FOUND_PAGE_STYLE = `
 
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation: none !important; transition: none !important; }
-      }
-`;
+      }`;
 
-export const NOT_FOUND_PAGE_SCRIPT = `
-      (function () {
+export const NOT_FOUND_PAGE_MARKUP = `<div class="lang-switch" role="group" aria-label="Sprache / Language">
+        <button type="button" data-lang="de">DE</button>
+        <button type="button" data-lang="en">EN</button>
+      </div>
+      <span class="eyebrow"><span class="live-dot"></span><span id="eyebrow">Seite nicht gefunden</span></span>
+      <div class="glitch" data-text="404" aria-hidden="true">404</div>
+      <h1 id="headline">Diese Seite ist <span class="accent">verschwunden</span>.</h1>
+      <p class="lead" id="lead">
+        Vielleicht wurde sie umbenannt, gelöscht oder hat sich einfach in einem anderen
+        Browser-Tab versteckt. Das Panel selbst läuft weiter – hier geht es zurück.
+      </p>
+      <p class="quip" id="quip">Ich schwöre, sie war eben noch da.</p>
+
+      <div class="actions">
+        <a class="btn primary" href="/" id="back-link">← Zurück zum Panel</a>
+        <a class="btn" href="/board" id="board-link">Zum Board</a>
+        <a class="btn" href="/aufgaben" id="tasks-link">Aufgaben</a>
+      </div>
+
+      <div class="trail" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+
+      <p class="hint" id="hint">Tipp: <kbd>Alt</kbd> + <kbd>←</kbd> bringt dich einen Schritt zurück.</p>
+
+      <div class="foot">
+        <a href="/ueber" id="about-link">Über TeamPanel</a>
+        <span>·</span>
+        <a href="https://github.com/Vxlancity/Team-Panel" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </div>`;
+
+export const NOT_FOUND_PAGE_SCRIPT = `(function () {
         var STRINGS = {
           de: {
             title: "404 · Diese Seite hat sich verlaufen",
@@ -388,11 +379,13 @@ export const NOT_FOUND_PAGE_SCRIPT = `
             }
           });
         }
-      })();
-`;
+      })();`;
 
-/** Vollständige Seite mit Inline-Styles und -Skript – kein externes Asset nötig. */
-export function notFoundPageHtml(): string {
+export function notFoundPageHtml(hint = ""): string {
+  const reason = escapeHtml(hint);
+  const notice = reason
+    ? `<div data-hint style="position:relative;z-index:1;max-width:min(640px,100%);margin:0 auto 14px;padding:10px 14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.03);color:var(--soft);font-size:12.5px;text-align:left"><strong>Hinweis:</strong> ${reason}</div>`
+    : "";
   return `<!doctype html>
 <html lang="de">
   <head>
@@ -402,13 +395,22 @@ export function notFoundPageHtml(): string {
     <meta name="color-scheme" content="dark" />
     <meta name="robots" content="noindex" />
     <title>404 · Diese Seite hat sich verlaufen</title>
-    <style>${NOT_FOUND_PAGE_STYLE}</style>
+    <style>
+${NOT_FOUND_PAGE_STYLE}
+    </style>
   </head>
   <body>
+    ${notice}
     <main>
 ${NOT_FOUND_PAGE_MARKUP}
     </main>
-    <script>${NOT_FOUND_PAGE_SCRIPT}</script>
+    <script>
+${NOT_FOUND_PAGE_SCRIPT}
+    </script>
   </body>
 </html>`;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 }
