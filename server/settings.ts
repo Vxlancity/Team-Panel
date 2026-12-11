@@ -57,6 +57,31 @@ export function publicUrl(): string {
   return getSetting("public_url") || "";
 }
 
+/** Eine IPv4-Adresse? Solche Ziele brauchen einen A-Record statt CNAME. */
+export function isIpv4(value: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(value.trim());
+}
+
+/**
+ * Löst host in seine Teile: Basis-Domain (z. B. aeracraft.de), Unterdomain
+ * (team) und die Zone, die in Cloudflare als CNAME-Ziel dient.
+ * Für „team.aeracraft.de“ wird „aeracraft.de“ die Zone – ist der Server-Namen
+ * nur ein Host (z. B. panel-01.example.de), dient er selbst als Zone.
+ */
+export function splitHost(host: string): { base: string; sub: string } {
+  const clean = host.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const labels = clean.split(".").filter(Boolean);
+  if (labels.length < 2) return { base: clean, sub: "" };
+  // Bekannte öffentliche Endungen zählen doppelt (co.uk, com.de …).
+  const twoPart = /^(co|com|net|org|gv|ac|edu)\.[a-z]{2}$/.test(labels.slice(-2).join("."));
+  const take = twoPart ? 3 : 2;
+  return {
+    base: labels.slice(-take).join("."),
+    sub: labels.slice(0, -take).join("."),
+  };
+}
+
+
 export function memberCount(): number {
   return db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM members").get()?.n ?? 0;
 }
