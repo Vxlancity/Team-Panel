@@ -443,6 +443,13 @@ landen als Hinweis unter der **Glocke** oben rechts. Jede Person schaltet in **E
 Benachrichtigungen** getrennt, ob Hinweise im Panel und per Discord-DM ankommen. DMs gibt es nur
 mit verknüpftem Discord-Konto und gesetztem `DISCORD_BOT_TOKEN`.
 
+## Gruppen sortieren
+
+Unter **Teamprofile** zieht ein Owner eine Gruppen-Karte am Griff `⠿` oben rechts auf eine andere
+Karte. Die Karte landet in der oberen Hälfte davor, in der unteren danach. Die Reihenfolge gilt
+überall: Teamprofile, Gruppen-Auswahl und „Deine Gruppen“. Sie liegt in `teams.sort_order` in der
+Datenbank.
+
 ## Meine Aufgaben
 
 **Meine Woche** in der Seitenleiste sammelt alles, was dir gehört – als Person, über eine Gruppe

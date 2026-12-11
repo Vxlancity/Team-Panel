@@ -2,7 +2,7 @@ import { LANGUAGES, getLang, setLang, initLang, localeTag, t, tFormat } from "./
 
 // Welche Oberfläche der Browser geladen hat. Der Server prüft das und tauscht
 // eine veraltete Datei beim nächsten Start aus (siehe server/assets.ts).
-const APP_VERSION = "0.9.8";
+const APP_VERSION = "0.9.9";
 
 // Vor dem ersten Render: gespeicherte Sprache oder Browsersprache.
 initLang();
@@ -2989,6 +2989,60 @@ function openCreateTask(preset = {}) {
 
 /* ---------------- Teamprofile ---------------- */
 
+/** Gruppe, die gerade mit der Maus gezogen wird (null = keine). */
+let draggedTeamId = null;
+
+/**
+ * Macht eine Gruppen-Karte ziehbar. Abgelegt wird auf einer anderen Karte;
+ * die neue Reihenfolge speichert der Server. Nur Owner sehen den Griff.
+ */
+function makeTeamDraggable(card, teamId) {
+  card.draggable = true;
+  card.dataset.teamId = String(teamId);
+  card.addEventListener("dragstart", (ev) => {
+    draggedTeamId = teamId;
+    card.classList.add("dragging");
+    ev.dataTransfer.effectAllowed = "move";
+    try { ev.dataTransfer.setData("text/plain", String(teamId)); } catch { /* egal */ }
+  });
+  card.addEventListener("dragend", () => {
+    draggedTeamId = null;
+    card.classList.remove("dragging");
+    document.querySelectorAll(".team-card.drag-over").forEach((node) => node.classList.remove("drag-over"));
+  });
+  card.addEventListener("dragover", (ev) => {
+    if (draggedTeamId === null || draggedTeamId === teamId) return;
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = "move";
+    card.classList.add("drag-over");
+  });
+  card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
+  card.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    card.classList.remove("drag-over");
+    const source = draggedTeamId ?? Number(ev.dataTransfer.getData("text/plain"));
+    if (!source || source === teamId) return;
+    // Obere Hälfte der Karte = davor, untere Hälfte = danach.
+    const rect = card.getBoundingClientRect();
+    void moveTeam(source, teamId, ev.clientY > rect.top + rect.height / 2);
+  });
+}
+
+/** Neue Reihenfolge sofort anzeigen und beim Server speichern. */
+async function moveTeam(sourceId, targetId, after) {
+  const order = (state.teamsData || []).map((t) => t.id).filter((id) => id !== sourceId);
+  const at = order.indexOf(targetId);
+  if (at < 0) return;
+  order.splice(after ? at + 1 : at, 0, sourceId);
+  try {
+    await api("/teams/reorder", { method: "POST", body: { ids: order } });
+    await reload();
+    toast("Reihenfolge gespeichert.");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function teamsView() {
   const data = { teams: state.teamsData || [] };
   const owner = Boolean(state.boot?.is_owner);
@@ -3021,13 +3075,18 @@ function teamsView() {
           );
         })()
       : null;
-    return el(
+    const card = el(
       "div",
-      { class: "card" },
+      { class: "card team-card" },
       el("div", { class: "spread", style: "margin-bottom:12px" },
         el("h2", { style: "margin:0;display:flex;align-items:center;gap:8px" },
           el("span", { class: "dot", style: "background:" + team.color }), rawText(team.name)),
-        el("span", { class: "chip" }, team.members.length + " Mitglieder"),
+        el("div", { class: "inline", style: "align-items:center;gap:8px" },
+          el("span", { class: "chip" }, team.members.length + " Mitglieder"),
+          owner
+            ? el("span", { class: "team-drag-handle", title: t("Ziehen zum Sortieren"), "aria-hidden": "true" }, "⠿")
+            : null,
+        ),
       ),
       team.description ? el("p", { class: "muted small", style: "margin-top:0" }, rawText(team.description)) : null,
       el("h3", { style: "margin-top:14px" }, "Mitglieder"),
@@ -3078,6 +3137,8 @@ function teamsView() {
         ? el("div", { class: "list" }, ...teamTasks.map(taskRow))
         : el("div", { class: "muted small" }, "Nichts offen."),
     );
+    if (owner) makeTeamDraggable(card, team.id);
+    return card;
   });
 
   const createCard = state.boot.is_owner

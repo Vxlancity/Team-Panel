@@ -118,6 +118,13 @@ DELETE FROM oauth_states WHERE created_at < datetime('now', '-15 minutes');
 DELETE FROM sessions WHERE created_at < datetime('now', '-30 days');
 `);
 
+// Reihenfolge der Gruppen: sort_order hält die im Panel gezogene Reihenfolge fest.
+const teamColumns = db.query<{ name: string }, []>("PRAGMA table_info(teams)").all();
+if (!teamColumns.some((column) => column.name === "sort_order")) {
+  db.exec("ALTER TABLE teams ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0");
+  db.exec("UPDATE teams SET sort_order = id");
+}
+
 // Planung nachrüsten: Fälligkeiten, Labels, Checklisten und blockierende Aufgaben.
 const taskColumns = db.query<{ name: string }, []>("PRAGMA table_info(tasks)").all();
 if (!taskColumns.some((column) => column.name === "due_at")) {

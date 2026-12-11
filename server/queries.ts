@@ -48,8 +48,8 @@ export const q = {
   memberTeams: db.query<Team, [number]>(`
     SELECT t.id, t.name, t.color, t.description, tm.is_lead
     FROM teams t JOIN team_members tm ON tm.team_id = t.id
-    WHERE tm.member_id = ? ORDER BY t.name`),
-  allTeams: db.query<Team, []>("SELECT id, name, color, description, 0 as is_lead FROM teams ORDER BY name"),
+    WHERE tm.member_id = ? ORDER BY t.sort_order, t.name`),
+  allTeams: db.query<Team, []>("SELECT id, name, color, description, 0 as is_lead FROM teams ORDER BY sort_order, name"),
 
   teamMembers: db.query<Member & { is_lead: number }, [number]>(`
     SELECT m.id, m.username, m.display_name, m.joined_at, tm.is_lead

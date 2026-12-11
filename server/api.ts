@@ -1500,12 +1500,32 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const name = str(b.name).trim();
     if (!name) return json({ error: "Name fehlt." }, 400);
     try {
-      const res = db.query("INSERT INTO teams (name, color, description) VALUES (?, ?, ?)")
+      // Neue Gruppe ans Ende der eigenen Reihenfolge hängen.
+      const res = db.query(`INSERT INTO teams (name, color, description, sort_order)
+        VALUES (?, ?, ?, (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM teams))`)
         .run(name, str(b.color, "#6366f1"), str(b.description));
       return json({ id: Number(res.lastInsertRowid) }, 201);
     } catch {
       return json({ error: "Gruppe existiert bereits." }, 409);
     }
+  }
+
+  // Neue Reihenfolge der Gruppen, wie sie im Panel gezogen wurde.
+  if (parts[0] === "teams" && parts[1] === "reorder" && parts.length === 2 && method === "POST") {
+    if (!isOwner(me.id)) return json({ error: "Nur Owner dürfen die Reihenfolge ändern." }, 403);
+    const b = await body(req);
+    const ids = Array.isArray(b.ids) ? b.ids.map((value) => Number(value)) : [];
+    const known = new Set(q.allTeams.all().map((t) => t.id));
+    // Nur eine vollständige Liste ohne Doppel und Fremde wird übernommen.
+    if (ids.length !== known.size || new Set(ids).size !== ids.length || ids.some((id) => !known.has(id))) {
+      return json({ error: "Die Liste der Gruppen passt nicht." }, 400);
+    }
+    db.transaction(() => {
+      ids.forEach((id, index) => {
+        db.query("UPDATE teams SET sort_order = ? WHERE id = ?").run(index, id);
+      });
+    })();
+    return json({ teams: q.allTeams.all() });
   }
 
   if (parts[0] === "teams" && parts[1] && parts[2] === "members" && method === "POST") {

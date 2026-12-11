@@ -423,6 +423,10 @@ const EN = {
   "Sitzungen beendet.": "Sessions ended.",
   "Rollen im Panel": "Roles in the panel",
   "Leitung entziehen": "Remove lead",
+  "Reihenfolge gespeichert.": "Order saved.",
+  "Ziehen zum Sortieren": "Drag to sort",
+  "Nur Owner dürfen die Reihenfolge ändern.": "Only owners may change the order.",
+  "Die Liste der Gruppen passt nicht.": "The list of groups does not match.",
   "Zur Leitung": "Make lead",
   "Noch keine Gruppe angelegt.": "No group created yet.",
   "Gruppen lassen sich erst nach dem Wiederherstellen ändern.":
