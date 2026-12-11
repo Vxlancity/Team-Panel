@@ -640,6 +640,10 @@ const EN = {
     "The key could not be written next to the database – check write permissions or set TEAMPANEL_SECRET.",
   "Der Server konnte den Schlüssel nicht neben der Datenbank ablegen ({dir}). Bitte dort Schreibrechte prüfen oder TEAMPANEL_SECRET im Egg setzen.":
     "The server could not write the key next to the database ({dir}). Check write permissions there or set TEAMPANEL_SECRET in the egg.",
+  "Aus der Egg-Umgebung gesetzt – hat Vorrang vor dem Panel. Eintrag gesperrt; nach Entfernen der Egg-Variable frei.":
+    "Set in the egg environment – takes priority over the panel. The field is locked; it opens once the egg variable is removed.",
+  "Hinweis: Die Egg-Variable DISCORD_BOT_TOKEN hat Vorrang. Der Token hier wird gespeichert, greift aber erst, wenn die Egg-Variable entfernt ist.":
+    "Note: the egg variable DISCORD_BOT_TOKEN takes priority. The token here is saved but only takes effect once the egg variable is removed.",
   "Bot-Token": "Bot token",
   "Bot-Token speichern": "Save bot token",
   "Token speichern": "Save token",
