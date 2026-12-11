@@ -89,9 +89,13 @@ export function applyRoleSync(memberId: number, roleIds: string[]): { added: str
   const map = new Map(mappings.map((m) => [m.role_id, m.team_id]));
   const own = new Set(memberTeamIdsOf(memberId));
 
+  // Gemerkte Rollen aus der Datenbank: nur so lässt sich eine entzogene Rolle
+  // wieder entfernen. (memberById liefert die Spalte nicht mit.)
+  const stored = db.query<{ discord_roles: string }, [number]>(
+    "SELECT discord_roles FROM members WHERE id = ?",
+  ).get(memberId)?.discord_roles || "";
   const previous = new Set(
-    String((member as { discord_roles?: string }).discord_roles || "")
-      .split(",").map((s) => s.trim()).filter(Boolean)
+    stored.split(",").map((s) => s.trim()).filter(Boolean)
       .map((role) => map.get(role))
       .filter((id): id is number => typeof id === "number"),
   );

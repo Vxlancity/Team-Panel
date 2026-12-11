@@ -139,6 +139,7 @@ nicht aussperren. Danach ist er standardmäßig deaktiviert, außer du setzt
 | `DISCORD_GUILD_ID` | nur Mitglieder dieses Discord-Servers dürfen ins Panel |
 | `DISCORD_OWNER_ID` | optional: diese Discord-User-ID bekommt Owner-Rechte |
 | `DISCORD_BOT_TOKEN` | optional: Bot-Token für Discord-DMs und Rollen-Sync |
+| `ROLE_SYNC_MINUTES` | optional: Abstand des automatischen Rollen-Abgleichs (Standard 10, `0` = aus) |
 | `AUTH_ALLOW_PASSWORD` | optional: `1` behält den lokalen Login als Notfall-Zugang |
 
 Der Ablauf: Discord-Login → Rücksprung ins Panel → Prüfung der Server-Mitgliedschaft über
@@ -479,9 +480,9 @@ fest. Agenda und Beschluss ändern Owner und Ersteller der Besprechung.
 
 Unter **Admin → Daten & Backups** lassen sich jederzeit Snapshots anlegen und herunterladen; vor
 jedem Selbst-Update wird automatisch gesichert, die letzten 10 bleiben erhalten. **Discord-Rollen
-→ Gruppen** verknüpft Rollen-IDs mit Panel-Gruppen: Beim Discord-Login (und über „Jetzt
-synchronisieren“) werden nur gemappte Gruppen angewendet. Dafür wird `DISCORD_BOT_TOKEN`
-benötigt; ohne Token bleibt das Panel voll nutzbar.
+→ Gruppen** verknüpft Rollen-IDs mit Panel-Gruppen: Beim Discord-Login, alle 10 Minuten im
+Hintergrund (`ROLE_SYNC_MINUTES`) und über „Jetzt synchronisieren“ werden nur gemappte Gruppen
+angewendet. Dafür wird `DISCORD_BOT_TOKEN` benötigt; ohne Token bleibt das Panel voll nutzbar.
 
 ## Rechte & Ablauf
 

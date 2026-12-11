@@ -25,6 +25,7 @@ import { addFile, addLink, attachmentFile, deleteAttachment, listAttachments, up
 import { addMeetingItem, deleteMeeting, deleteMeetingItem, meetingItems, setMeetingDecision, setMeetingItemDone, taskFromMeetingItem } from "./meetings.ts";
 import { backupDatabase, backupPath, listBackups } from "./backup.ts";
 import { applyRoleSync, botReady, guildMemberRoles, removeRoleMapping, roleMappings, setRoleMapping } from "./discord-bot.ts";
+import { lastRoleSync, syncAllRoles } from "./role-sync.ts";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -1801,6 +1802,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       mappings: roleMappings(),
       bot_ready: botReady(),
       teams: q.allTeams.all(),
+      // Stand des automatischen Abgleichs (alle 10 Minuten, siehe role-sync.ts).
+      last_sync: lastRoleSync(),
     });
   }
 
@@ -1826,17 +1829,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
   if (parts[0] === "admin" && parts[1] === "roles" && parts[2] === "sync" && method === "POST") {
     if (!isOwner(me.id)) return json({ error: "Nur Owner." }, 403);
     if (!botReady()) return json({ error: "Dafür fehlt DISCORD_BOT_TOKEN (Bot im Discord Developer Portal anlegen und einladen)." }, 400);
-    const config = discordConfig();
-    const results: { member: string; added: string[]; removed: string[] }[] = [];
-    for (const member of q.allMembers.all()) {
-      const row = q.memberById.get(member.id);
-      if (!row?.discord_id) continue;
-      const roles = await guildMemberRoles(config.guildId, row.discord_id);
-      if (!roles) continue;
-      const result = applyRoleSync(member.id, roles);
-      results.push({ member: member.display_name, ...result });
-    }
-    return json({ results, mappings: roleMappings() });
+    const result = await syncAllRoles();
+    return json({ ...result, mappings: roleMappings() });
   }
 
   return json({ error: "Unbekannter Endpunkt." }, 404);

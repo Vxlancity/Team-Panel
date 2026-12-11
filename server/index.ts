@@ -8,6 +8,7 @@ import { setupNeeded } from "./settings.ts";
 import { LOCAL_VERSION, maintenanceState, startAutoCheck } from "./update.ts";
 import { registerInstance } from "./instances.ts";
 import { assetsVersion, hasBotTokenField, repairAssets } from "./assets.ts";
+import { startRoleSync } from "./role-sync.ts";
 
 const PUBLIC_DIR = join(import.meta.dir, "..", "public");
 
@@ -186,6 +187,8 @@ const server = Bun.serve({
 
 // Update-Check: beim Start und danach alle 6 Stunden.
 startAutoCheck();
+// Rollen-Sync: Discord-Rollen laufen alle 10 Minuten in die Panel-Gruppen.
+startRoleSync();
 // Anonyme Installations-Zählung (höchstens eine Meldung pro Tag).
 registerInstance();
 

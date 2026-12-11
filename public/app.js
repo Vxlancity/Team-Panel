@@ -2,7 +2,7 @@ import { LANGUAGES, getLang, setLang, initLang, localeTag, t, tFormat } from "./
 
 // Welche Oberfläche der Browser geladen hat. Der Server prüft das und tauscht
 // eine veraltete Datei beim nächsten Start aus (siehe server/assets.ts).
-const APP_VERSION = "0.9.7";
+const APP_VERSION = "0.9.8";
 
 // Vor dem ersten Render: gespeicherte Sprache oder Browsersprache.
 initLang();
@@ -5574,9 +5574,17 @@ function adminRolesCard() {
     try {
       const data = await api("/admin/roles");
       showMappings(data.mappings);
+      const sync = data.last_sync || {};
+      const auto = sync.at
+        ? tFormat("Letzter automatischer Abgleich: {when} – {n} Konten geprüft, {c} geändert.", {
+            when: new Date(sync.at).toLocaleString(localeTag()),
+            n: String(sync.members ?? 0),
+            c: String(sync.changed ?? 0),
+          })
+        : t("Automatischer Abgleich: alle 10 Minuten, sobald Bot und Zuordnung stehen.");
       status.textContent = data.bot_ready
-        ? "Bot verbunden. Der Sync läuft beim Discord-Login und über den Knopf unten."
-        : "Ohne DISCORD_BOT_TOKEN wird nur die Zuordnung gespeichert – der Sync braucht den Bot.";
+        ? t("Bot verbunden.") + " " + auto
+        : t("Ohne DISCORD_BOT_TOKEN wird nur die Zuordnung gespeichert – der Sync braucht den Bot.");
     } catch (err) {
       status.textContent = t("Rollen nicht lesbar: ") + err.message;
     }
@@ -5594,8 +5602,9 @@ function adminRolesCard() {
           button.disabled = true;
           try {
             const res = await api("/admin/roles/sync", { method: "POST" });
-            const changed = (res.results || []).filter((r) => r.added.length || r.removed.length).length;
+            const changed = Number(res.changed || 0);
             showMappings(res.mappings);
+            await load();
             try {
               await loadBoot();
               await refreshTasks();
@@ -5613,6 +5622,8 @@ function adminRolesCard() {
     ),
     el("p", { class: "muted small" },
       "Nur gemappte Rollen werden angewendet – andere Gruppen bleiben unangetastet. Rollen-IDs stehen in Discord unter Servereinstellungen → Rollen."),
+    el("p", { class: "muted small" },
+      "Der Abgleich läuft automatisch alle 10 Minuten und zusätzlich beim Discord-Login. ROLE_SYNC_MINUTES ändert das Intervall, 0 schaltet ihn ab."),
     el("div", { class: "inline", style: "margin-bottom:12px" }, roleInput, teamSel,
       el("button", {
         class: "small",

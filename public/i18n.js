@@ -592,6 +592,15 @@ const EN = {
   "Blockierende Aufgabe wählen": "Choose a blocking task",
   "Bot verbunden. Der Sync läuft beim Discord-Login und über den Knopf unten.":
     "Bot connected. Sync runs on Discord login and via the button below.",
+  "Bot verbunden.": "Bot connected.",
+  "Automatischer Abgleich: alle 10 Minuten, sobald Bot und Zuordnung stehen.":
+    "Automatic sync: every 10 minutes, once the bot and a mapping exist.",
+  "Letzter automatischer Abgleich: {when} – {n} Konten geprüft, {c} geändert.":
+    "Last automatic sync: {when} – {n} accounts checked, {c} changed.",
+  "Der Abgleich läuft automatisch alle 10 Minuten und zusätzlich beim Discord-Login. ROLE_SYNC_MINUTES ändert das Intervall, 0 schaltet ihn ab.":
+    "The sync runs automatically every 10 minutes and also on Discord login. ROLE_SYNC_MINUTES changes the interval, 0 turns it off.",
+  "Sync fertig – 1 Mitglied angepasst.": "Sync done – 1 member updated.",
+  "Sync fertig – nichts zu ändern.": "Sync done – nothing to change.",
   "Das Fälligkeitsdatum ist überschritten. Jetzt priorisieren.":
     "The due date has passed. Prioritise it now.",
   "Das Panel ist aktuell.": "The panel is up to date.",
