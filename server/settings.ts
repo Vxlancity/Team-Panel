@@ -63,9 +63,9 @@ export function isIpv4(value: string): boolean {
 }
 
 /**
- * Löst host in seine Teile: Basis-Domain (z. B. aeracraft.de), Unterdomain
+ * Löst host in seine Teile: Basis-Domain (z. B. example.de), Unterdomain
  * (team) und die Zone, die in Cloudflare als CNAME-Ziel dient.
- * Für „team.aeracraft.de“ wird „aeracraft.de“ die Zone – ist der Server-Namen
+ * Für „team.example.de“ wird „example.de“ die Zone – ist der Server-Name
  * nur ein Host (z. B. panel-01.example.de), dient er selbst als Zone.
  */
 export function splitHost(host: string): { base: string; sub: string } {

@@ -12,9 +12,10 @@ import { getSetting, setSetting } from "./settings.ts";
  * Ohne INSTALL_STATS_URL passiert nichts, und INSTALL_STATS_OPT_OUT=1 schaltet ab.
  */
 
-// Der Zähler läuft im Panel selbst (siehe server/stats.ts); /ping, /stats und
-// /shields gibt es auf jeder Installation.
-const DEFAULT_STATS_URL = "https://team.aeracraft.de";
+// Ohne eigene Adresse bleibt der Zähler aus: keine Meldung, keine Zahl. Eine
+// öffentlich erreichbare Installation kann als Zähler dienen (siehe stats.ts),
+// dann steht ihre Adresse in INSTALL_STATS_URL – nicht im Code und nicht im README.
+const DEFAULT_STATS_URL = "";
 const REPORT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 8_000;
 const THROTTLE_MS = 60 * 1000;
@@ -35,8 +36,8 @@ export type InstallStatsView = InstallStats & {
 
 function statsUrl(): string | null {
   if (process.env.INSTALL_STATS_OPT_OUT === "1") return null;
-  const fromEnv = (process.env.INSTALL_STATS_URL ?? "").trim();
-  return (fromEnv || DEFAULT_STATS_URL).replace(/\/+$/, "");
+  const url = (process.env.INSTALL_STATS_URL ?? "").trim() || DEFAULT_STATS_URL;
+  return url ? url.replace(/\/+$/, "") : null;
 }
 
 export function installStatsEnabled(): boolean {
