@@ -26,6 +26,7 @@ const state = {
   maintenance: false,
   auth: null,
   settings: null,
+  bot: null,
   memberAudit: [],
   searchOpen: false,
   searchQuery: "",
@@ -1171,7 +1172,7 @@ async function loadUpdate() {
 }
 
 async function loadAdmin() {
-  await Promise.all([loadUpdate(), loadDiscordSettings()]);
+  await Promise.all([loadUpdate(), loadDiscordSettings(), loadBotSettings()]);
 }
 
 async function loadDiscordSettings() {
@@ -1179,6 +1180,14 @@ async function loadDiscordSettings() {
     state.discord = await api("/settings/discord");
   } catch (err) {
     state.discord = { error: err.message };
+  }
+}
+
+async function loadBotSettings() {
+  try {
+    state.bot = await api("/settings/discord/bot");
+  } catch (err) {
+    state.bot = { error: err.message };
   }
 }
 
@@ -4419,9 +4428,8 @@ function discordSetupCard() {
     !d.can_store_secret
       ? el("div", { class: "card notice warn", style: "margin-top:14px" },
           el("b", {}, "Secret sicher speichern: "),
-          t("Setze im Egg "), el("code", {}, "TEAMPANEL_SECRET"),
-          " (lange Zufallszeichenkette). Dann kann das Client-Secret verschlüsselt im Panel gespeichert werden. " +
-            "Ohne diesen Schlüssel funktioniert nur die Egg-Variable DISCORD_CLIENT_SECRET.")
+          tFormat("Der Server konnte den Schlüssel nicht neben der Datenbank ablegen ({dir}). Bitte dort Schreibrechte prüfen oder TEAMPANEL_SECRET im Egg setzen.",
+            { dir: d.data_dir || "DATA_DIR" }))
       : null,
     d.disabled
       ? el("div", { class: "muted small", style: "margin-top:12px" }, "Discord ist per DISCORD_DISABLED=1 ausgeschaltet.")
@@ -4434,9 +4442,44 @@ function discordSetupCard() {
   );
 }
 
-/** Ankündigung – der Bot ist bewusst noch nicht eingebaut. */
+/** Discord-Bot: Token direkt im Admin-Bereich eintragen, verschlüsselt gespeichert. */
 function botPreviewCard() {
-  const ready = Boolean(state.boot?.admin?.bot_ready);
+  const bot = state.bot || {};
+  const ready = Boolean(bot.ready ?? state.boot?.admin?.bot_ready);
+  const tokenInput = el("input", {
+    type: "password",
+    autocomplete: "off",
+    placeholder: bot.set ? t("Neuen Token eintragen (leer lassen = unverändert)") : "Bot-Token einfügen",
+    "aria-label": "Bot-Token",
+  });
+
+  const save = async (ev) => {
+    const button = ev.currentTarget;
+    const token = tokenInput.value.trim();
+    if (!token) return toast("Bitte den Bot-Token eintragen.", true);
+    button.disabled = true;
+    try {
+      state.bot = await api("/settings/discord/bot", { method: "POST", body: { token } });
+      tokenInput.value = "";
+      await loadBotSettings();
+      renderKeepingPlace();
+      toast(state.bot.ready ? "Bot-Token gespeichert – der Bot ist verbunden." : "Bot-Token gespeichert. Es fehlt noch die Server-ID.", !state.bot.ready);
+    } catch (err) {
+      toast(err.message, true);
+      button.disabled = false;
+    }
+  };
+
+  const reset = async () => {
+    if (!confirm(t("Im Panel gespeicherten Bot-Token löschen? Die Egg-Variable bleibt."))) return;
+    try {
+      state.bot = await api("/settings/discord/bot/reset", { method: "POST" });
+      await loadBotSettings();
+      renderKeepingPlace();
+      toast("Gespeicherter Bot-Token gelöscht.");
+    } catch (err) { toast(err.message, true); }
+  };
+
   return el(
     "div",
     { id: "admin-bot", class: "card" },
@@ -4445,12 +4488,26 @@ function botPreviewCard() {
       el("span", { class: "pill " + (ready ? "done" : "private") }, ready ? "verbunden" : "Token fehlt"),
     ),
     el("p", { class: "muted small" },
-      ready
-        ? "Der Bot ist verbunden. Zuweisungen und Kommentare können als DM ankommen; Discord-Rollen lassen sich unten mit Panel-Gruppen verknüpfen."
-        : "Für DMs und Rollen-Sync fehlt DISCORD_BOT_TOKEN. Bot im Discord Developer Portal anlegen, auf den Server einladen und den Token als Umgebungsvariable setzen – ohne Token läuft das Panel normal weiter."),
-    el("div", { class: "stack small muted" },
-      el("div", {}, "· Benachrichtigungen: Panel und Discord pro Person in den Einstellungen schaltbar"),
-      el("div", {}, "· Rollen-Sync: Discord-Rollen werden beim Login auf gemappte Gruppen angewendet"),
+      "Token hier eintragen – er wird verschlüsselt gespeichert und nie angezeigt. Wer stattdessen die Egg-Variable setzt, hat Vorrang. Ohne Token laufen DMs und Rollen-Sync nicht; das Panel schon."),
+    bot.set
+      ? el("div", { class: "card notice ok", style: "margin:0 0 14px" },
+          "Token ist gesetzt (" + (bot.source === "env" ? "Egg-Variable" : "verschlüsselt im Panel") + "). " +
+            (ready ? "Der Bot ist verbunden." : "Es fehlt noch die Server-ID unter Discord-Anmeldung."))
+      : null,
+    bot.source === "env"
+      ? el("div", { class: "muted small" },
+          "Die Egg-Variable DISCORD_BOT_TOKEN hat Vorrang – ein Wert hier wirkt erst, wenn sie weg ist.")
+      : el("div", { class: "inline", style: "align-items:flex-end;gap:8px" },
+          el("div", { class: "field", style: "flex:1;min-width:220px;margin:0" }, tokenInput),
+          el("button", { class: "primary", "data-focus-key": "bot-ok", onclick: save }, "Token speichern"),
+          bot.source === "panel" ? el("button", { class: "ghost", onclick: reset }, "Löschen") : null),
+    bot.set && bot.can_store === false
+      ? el("div", { class: "muted small", style: "margin-top:8px" }, "Der Schlüssel ließ sich neben der Datenbank nicht ablegen – bitte Schreibrechte prüfen oder TEAMPANEL_SECRET setzen.")
+      : null,
+    el("div", { class: "stack small muted", style: "margin-top:14px" },
+      el("div", {}, "1. Bot im Discord Developer Portal anlegen und unter Bot den Token kopieren."),
+      el("div", {}, "2. Bot mit der Berechtigung „Nachrichten senden“ auf den Server einladen."),
+      el("div", {}, "3. Token hier einfügen. DMs und Rollen-Sync gehen dann über den Bot."),
     ),
   );
 }
