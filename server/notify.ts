@@ -2,7 +2,8 @@ import { db } from "./db.ts";
 import { isOwner, memberTeamIds, ownerIds, q } from "./queries.ts";
 import type { Task } from "./queries.ts";
 import { sendDiscordDM } from "./discord-bot.ts";
-import { publicUrl } from "./settings.ts";
+import type { DmField } from "./discord-bot.ts";
+import { panelName, publicUrl } from "./settings.ts";
 
 export type Notification = {
   id: number;
@@ -24,10 +25,88 @@ export type NotifyInput = {
   actorId?: number;
 };
 
-type DiscordJob = { discordId: string; title: string; body: string; kind: string; taskId: number | null };
+type DiscordJob = {
+  discordId: string;
+  title: string;
+  body: string;
+  kind: string;
+  taskId: number | null;
+  actorId?: number;
+};
 
 const DISCORD_QUEUE: DiscordJob[] = [];
 let draining = false;
+
+const PRIORITY_WORD: Record<string, string> = {
+  niedrig: "Niedrig",
+  normal: "Normal",
+  hoch: "Hoch",
+  dringend: "Dringend",
+};
+
+const STATUS_WORD: Record<string, string> = {
+  done: "Erledigt",
+  rejected: "Abgelehnt",
+  in_progress: "In Bearbeitung",
+  assigned: "Offen",
+  waiting: "Im Eingang",
+  private: "Privat",
+};
+
+function memberName(id: number | null | undefined): string {
+  if (!id) return "";
+  return db.query<{ display_name: string }, [number]>("SELECT display_name FROM members WHERE id = ?").get(id)
+    ?.display_name || "";
+}
+
+/**
+ * Zusatzfelder für die Discord-DM: wer hat es ausgelöst, welche Aufgabe, Status,
+ * Fälligkeit, Priorität, Ziel und ein kurzer Ausschnitt der Beschreibung.
+ */
+export function discordFields(job: Pick<DiscordJob, "taskId" | "actorId">): DmField[] {
+  const fields: DmField[] = [];
+  const actor = memberName(job.actorId);
+  if (actor) fields.push({ name: "Von", value: actor, inline: true });
+  if (!job.taskId) return fields;
+  const task = db.query<Task, [number]>("SELECT * FROM tasks WHERE id = ?").get(job.taskId);
+  if (!task) return fields;
+  fields.push({ name: "Aufgabe", value: `#${task.id}`, inline: true });
+  fields.push({ name: "Status", value: STATUS_WORD[task.status] || task.status, inline: true });
+  fields.push({ name: "Priorität", value: PRIORITY_WORD[task.priority] || task.priority, inline: true });
+  fields.push({ name: "Fällig", value: task.due_at || "kein Datum", inline: true });
+  // Ziel: alle Personen und Gruppen aus task_targets, sonst die alten Spalten.
+  const names: string[] = [];
+  for (const target of db.query<{ member_id: number | null; team_id: number | null }, [number]>(
+    "SELECT member_id, team_id FROM task_targets WHERE task_id = ?",
+  ).all(task.id)) {
+    if (target.member_id) {
+      const name = memberName(target.member_id);
+      if (name) names.push(name);
+    }
+    if (target.team_id) {
+      const team = db.query<{ name: string }, [number]>("SELECT name FROM teams WHERE id = ?").get(target.team_id);
+      if (team) names.push("Gruppe " + team.name);
+    }
+  }
+  if (!names.length && task.assignee_id) {
+    const name = memberName(task.assignee_id);
+    if (name) names.push(name);
+  }
+  if (!names.length && task.team_id) {
+    const team = db.query<{ name: string }, [number]>("SELECT name FROM teams WHERE id = ?").get(task.team_id);
+    if (team) names.push("Gruppe " + team.name);
+  }
+  fields.push({ name: "Ziel", value: names.length ? names.join(", ") : "niemand", inline: false });
+  const description = (task.description || "").replace(/\s+/g, " ").trim();
+  if (description) {
+    fields.push({
+      name: "Beschreibung",
+      value: description.length > 240 ? description.slice(0, 239) + "…" : description,
+      inline: false,
+    });
+  }
+  return fields;
+}
 
 /**
  * Panel-Hinweis sofort, Discord in einer kleinen Warteschlange. Fehler in der
@@ -62,6 +141,7 @@ export function notify(input: NotifyInput): number {
         body,
         kind,
         taskId: input.taskId ?? null,
+        actorId: input.actorId,
       });
     }
   }
@@ -83,6 +163,8 @@ async function drainQueue() {
           title: job.title,
           body: job.body,
           kind: job.kind,
+          fields: discordFields(job),
+          footer: `TeamPanel · ${panelName()}`,
           ...(url ? { url } : {}),
         });
       } catch {

@@ -2,7 +2,7 @@ import { LANGUAGES, getLang, setLang, initLang, localeTag, t, tFormat } from "./
 
 // Welche Oberfläche der Browser geladen hat. Der Server prüft das und tauscht
 // eine veraltete Datei beim nächsten Start aus (siehe server/assets.ts).
-const APP_VERSION = "0.9.13";
+const APP_VERSION = "0.9.14";
 
 // Vor dem ersten Render: gespeicherte Sprache oder Browsersprache.
 initLang();
@@ -1461,11 +1461,18 @@ function dashboardView() {
     : [];
   const teams = boot.teams || [];
   const allTasks = state.tasks || [];
-  const totalTasks = allTasks.length;
-  const doneTasks = allTasks.filter((t) => t.status === "done").length;
   const openTasks = allTasks.filter((t) => t.status !== "done" && t.status !== "rejected").length;
-  const percent = totalTasks ? Math.round((doneTasks / totalTasks) * 100) : 0;
-  const level = 1 + Math.floor(doneTasks / 5);
+  // Team-Level zählt alle Aufgaben im Panel (Werte kommen vom Server, damit
+  // jedes Mitglied dasselbe Level sieht). Pro Level sind 5 erledigte Aufgaben nötig.
+  const PER_LEVEL = 5;
+  const doneTasks = Number((boot.stats || {}).done_total || 0);
+  const totalTasks = Number((boot.stats || {}).task_total || 0);
+  const level = 1 + Math.floor(doneTasks / PER_LEVEL);
+  const inLevel = doneTasks % PER_LEVEL;
+  const levelPercent = Math.round((inLevel / PER_LEVEL) * 100);
+  const nextLevel = level + 1;
+  const levelTitle = "Team-Level " + level + " · " + inLevel + " von " + PER_LEVEL +
+    " Aufgaben bis Level " + nextLevel + " · " + doneTasks + " von " + totalTasks + " Aufgaben erledigt";
   const firstName = (boot.member?.display_name || "").split(/\s+/)[0];
 
   return el(
@@ -1543,21 +1550,22 @@ function dashboardView() {
         ),
         el(
           "div",
-          { class: "level", title: "Team-Fortschritt: " + percent + " % der Aufgaben abgeschlossen" },
+          { class: "level", title: levelTitle },
           el("span", { class: "level-badge" }, "TEAM LVL " + level),
           el(
             "div",
             {
               class: "level-bar",
               role: "progressbar",
-              "aria-label": "Abgeschlossene Aufgaben",
+              "aria-label": "Fortschritt bis zum nächsten Level",
               "aria-valuemin": "0",
-              "aria-valuemax": "100",
-              "aria-valuenow": String(percent),
+              "aria-valuemax": String(PER_LEVEL),
+              "aria-valuenow": String(inLevel),
+              "aria-valuetext": doneTasks + " von " + totalTasks + " Aufgaben erledigt",
             },
-            el("div", { class: "level-fill", style: "width:" + percent + "%" }),
+            el("div", { class: "level-fill", style: "width:" + levelPercent + "%" }),
           ),
-          el("span", { class: "level-text" }, doneTasks + "/" + totalTasks),
+          el("span", { class: "level-text" }, inLevel + "/" + PER_LEVEL + " bis LVL " + nextLevel),
         ),
       ),
       el(

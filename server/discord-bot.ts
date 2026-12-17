@@ -28,8 +28,18 @@ async function api(path: string, init: RequestInit = {}): Promise<Response> {
 
 export type DmResult = { ok: boolean; status: number; error: string };
 
-/** Inhalt einer DM: Titel, Text, Art (Farbe) und optional ein Link ins Panel. */
-export type DmMessage = { title: string; body?: string; kind?: string; url?: string };
+/** Ein Feld im Embed, z. B. „Status: In Bearbeitung“. */
+export type DmField = { name: string; value: string; inline?: boolean };
+
+/** Inhalt einer DM: Titel, Text, Art (Farbe), Zusatzfelder, Fußzeile und optional ein Link. */
+export type DmMessage = {
+  title: string;
+  body?: string;
+  kind?: string;
+  url?: string;
+  fields?: DmField[];
+  footer?: string;
+};
 
 /** Farbstreifen links: nach Art des Hinweises, Standard ist das Panel-Grün. */
 const KIND_COLORS: Record<string, number> = {
@@ -39,16 +49,33 @@ const KIND_COLORS: Record<string, number> = {
   in_progress: 0x22c55e,
   done: 0x22c55e,
   rejected: 0xef4444,
+  // Arten aus notify()
+  zugewiesen: 0x0ea5e9,
+  status: 0x22c55e,
+  wiederholung: 0xa855f7,
+  kommentar: 0x64748b,
 };
 
-/** Baut das Discord-Embed. Grenzen von Discord: Titel 256, Text 4096 Zeichen. */
+/**
+ * Baut das Discord-Embed. Grenzen von Discord: Titel 256, Text 4096 Zeichen,
+ * höchstens 25 Felder, Feldname 256, Feldwert 1024, Fußzeile 2048 Zeichen.
+ */
 function embedFor(message: DmMessage) {
+  const fields = (message.fields || [])
+    .filter((f) => f && String(f.name || "").trim() && String(f.value || "").trim())
+    .slice(0, 25)
+    .map((f) => ({
+      name: String(f.name).slice(0, 256),
+      value: String(f.value).slice(0, 1024),
+      inline: f.inline !== false,
+    }));
   return {
     title: message.title.slice(0, 256),
     description: (message.body || "").slice(0, 4000) || undefined,
     color: KIND_COLORS[message.kind || "info"] ?? KIND_COLORS.info,
+    ...(fields.length ? { fields } : {}),
     timestamp: new Date().toISOString(),
-    footer: { text: "TeamPanel" },
+    footer: { text: (message.footer || "TeamPanel").slice(0, 2048) },
     ...(message.url ? { url: message.url } : {}),
   };
 }

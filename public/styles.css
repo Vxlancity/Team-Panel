@@ -807,7 +807,7 @@ input[type="checkbox"] {
   font-size: 13px;
   line-height: 1.65;
 }
-.level { display: flex; align-items: center; gap: 10px; margin-top: 22px; max-width: 390px; }
+.level { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 22px; max-width: 390px; }
 .level-badge {
   font-family: var(--font-pixel);
   font-size: 8.5px;
@@ -836,7 +836,8 @@ input[type="checkbox"] {
   box-shadow: 0 0 12px rgba(74, 222, 128, .45);
   transition: width .5s var(--ease);
 }
-.level-text { font-family: var(--font-pixel); font-size: 8.5px; color: #86efac; white-space: nowrap; }
+.level-text { flex: none; font-family: var(--font-pixel); font-size: 8.5px; color: #86efac; white-space: nowrap; }
+.level-bar { min-width: 90px; }
 
 .hero-stats {
   position: relative;

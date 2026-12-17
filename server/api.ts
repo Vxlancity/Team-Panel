@@ -585,10 +585,18 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
       return json({ error: "Dein Konto hat noch kein Discord. Verknüpfe es zuerst unter Einstellungen → Discord." }, 400);
     }
     const panelBase = publicUrl().replace(/\/+$/, "");
+    const version = getUpdateState().current;
     const result = await sendDiscordDMDetailed(row.discord_id, {
       title: "Test vom TeamPanel",
-      body: "Wenn du diese Nachricht liest, klappen Discord-DMs.",
+      body: "Wenn du diese Nachricht liest, klappen Discord-DMs. So sehen auch die Hinweise zu Aufgaben aus.",
       kind: "info",
+      fields: [
+        { name: "Panel", value: panelName(), inline: true },
+        { name: "Version", value: "v" + version, inline: true },
+        { name: "Empfänger", value: row.display_name || row.username, inline: true },
+        { name: "Hinweise", value: "Jede DM zeigt Von, Status, Fälligkeit, Priorität, Ziel und den Link zur Aufgabe.", inline: false },
+      ],
+      footer: `TeamPanel · ${panelName()}`,
       ...(panelBase ? { url: panelBase + "/" } : {}),
     });
     if (!result.ok) {
@@ -694,6 +702,10 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
     const visible = all.filter((t) => canSee(t, me.id));
     const update = getUpdateState();
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 19).replace("T", " ");
+    // Team-Level: alle offenen und erledigten Aufgaben im Panel, ohne private
+    // und abgelehnte. So sieht jedes Mitglied dasselbe Level, auch wenn es
+    // nicht alle Aufgaben sehen darf.
+    const levelTasks = all.filter((t) => t.personal !== 1 && t.status !== "rejected");
     const stats = {
       done_7d: visible.filter((t) => t.status === "done" && t.updated_at >= weekAgo).length,
       oldest_waiting_at: visible
@@ -701,6 +713,8 @@ export async function handleApi(req: Request, path: string): Promise<Response> {
         .map((t) => t.created_at)
         .sort()[0] ?? null,
       open_total: visible.filter(isUnfinished).length,
+      done_total: levelTasks.filter((t) => t.status === "done").length,
+      task_total: levelTasks.length,
     };
     return json({
       member: me,
